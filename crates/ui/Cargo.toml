@@ -2,3 +2,9 @@
 name = "ui"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+ai-mixer = { path = "../ai-mixer" }
+eframe = "0.31"
+egui = "0.31"
+shared = { path = "../shared" }
