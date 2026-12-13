@@ -174,7 +174,8 @@ impl Analyzer {
             frames = 1;
         }
 
-        let total_bins = (FFT_SIZE / 2) as f64 * 2.0; // 2 * (N/2 + 1 - DC - Nyquist)
+        // Bin 0 (DC) is skipped and Nyquist is not accumulated: N/2 - 1 bins carry power.
+        let total_bins = (FFT_SIZE / 2 - 1) as f64;
         let total: f64 = band_power.iter().sum();
         if frames == 0 || total <= 1.0e-20 {
             return [-120.0; 6];

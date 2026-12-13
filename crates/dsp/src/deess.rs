@@ -10,6 +10,10 @@ use crate::lin_to_db;
 
 /// Max reduction applied to the sibilance band.
 const MAX_REDUCTION_DB: f32 = 18.0;
+/// Gain recovery time.
+const RELEASE_MS: f32 = 40.0;
+/// Below this, snap to zero to keep denormals out of the chain.
+const FLUSH_THRESHOLD: f32 = 1.0e-30;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DeEsser {
@@ -20,6 +24,8 @@ pub struct DeEsser {
     reduction_db: f32,
     fs: f32,
     freq_hz: f32,
+    /// One-pole coefficient for the 40 ms gain recovery.
+    release: f32,
 }
 
 impl Default for DeEsser {
@@ -32,6 +38,7 @@ impl Default for DeEsser {
             reduction_db: 0.0,
             fs: 48_000.0,
             freq_hz: 6_500.0,
+            release: 0.0,
         };
         d.set_sample_rate(48_000.0);
         d
@@ -43,6 +50,7 @@ impl DeEsser {
         self.fs = fs;
         // Fast attack catches "s"/"sh" onsets; 60 ms release avoids pumping.
         self.env.set_times(fs, 0.5, 60.0);
+        self.release = (-1.0 / (fs * RELEASE_MS / 1_000.0)).exp();
         self.retune();
     }
 
@@ -84,9 +92,16 @@ impl DeEsser {
             0.0
         };
         let target = db_to_lin(target_db);
-        // Smooth the gain: fast down, 40 ms up.
-        let coeff = if target < self.gain { 0.0 } else { 0.999 };
+        // Smooth the gain: instant down, 40 ms up (coefficient set per sample rate).
+        let coeff = if target < self.gain {
+            0.0
+        } else {
+            self.release
+        };
         self.gain = coeff * self.gain + (1.0 - coeff) * target;
+        if self.gain < FLUSH_THRESHOLD {
+            self.gain = 0.0;
+        }
         self.reduction_db = -lin_to_db(self.gain);
 
         low + band * self.gain
@@ -126,6 +141,36 @@ mod tests {
             "out = {out}, expected = {expected}"
         );
         assert!(d.reduction_db() < 0.5);
+    }
+
+    #[test]
+    fn works_at_96k_after_sample_rate_change() {
+        const FS96: f32 = 96_000.0;
+        let mut d = DeEsser::default();
+        d.set_freq_hz(6_500.0);
+        d.set_sample_rate(FS96);
+        // -6 dBFS at 6.5 kHz is ~18 dB over the -24 dB threshold: the band must duck.
+        let n = (FS96 * 0.3) as usize;
+        let skip = n / 2;
+        let (mut acc_in, mut acc_out) = (0.0f32, 0.0f32);
+        for i in 0..n {
+            let x = db_to_lin(-6.0) * (2.0 * PI * 6_500.0 * i as f32 / FS96).sin();
+            let y = d.process(x);
+            if i >= skip {
+                acc_in += x * x;
+                acc_out += y * y;
+            }
+        }
+        let attenuation_db = 10.0 * (acc_out / acc_in).log10();
+        assert!(
+            attenuation_db < -6.0,
+            "attenuation at 96k = {attenuation_db} dB"
+        );
+        assert!(
+            d.reduction_db() > 5.0,
+            "reduction at 96k = {} dB",
+            d.reduction_db()
+        );
     }
 
     #[test]

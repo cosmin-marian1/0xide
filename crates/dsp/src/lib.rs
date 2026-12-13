@@ -29,6 +29,17 @@ pub use shared::{EqBand, VocalChainParams};
 /// Sample rate used when the caller passes a non-finite or non-positive value.
 const FALLBACK_SAMPLE_RATE: f32 = 48_000.0;
 
+/// NaN/inf reaching a stage would poison every filter downstream (`0 * inf` is
+/// NaN), so non-finite input is replaced by silence. Cheap and branch-predictable.
+#[inline]
+pub(crate) fn finite_or_zero(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
 #[inline]
 pub(crate) fn db_to_lin(db: f32) -> f32 {
     10f32.powf(db / 20.0)

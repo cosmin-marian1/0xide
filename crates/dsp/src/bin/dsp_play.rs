@@ -150,6 +150,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if spec.channels > 2 {
+        eprintln!(
+            "unsupported: {} channels (mono/stereo only — multichannel would be partly unprocessed)",
+            spec.channels
+        );
+        return ExitCode::FAILURE;
+    }
     if data.is_empty() || data[0].is_empty() {
         eprintln!("read error: empty wav");
         return ExitCode::FAILURE;

@@ -15,7 +15,7 @@ use crate::deess::DeEsser;
 use crate::gate::Gate;
 use crate::limiter::Limiter;
 use crate::sat::Saturator;
-use crate::FALLBACK_SAMPLE_RATE;
+use crate::{finite_or_zero, FALLBACK_SAMPLE_RATE};
 use shared::VocalChainParams;
 
 /// Fixed number of EQ bands, dictated by the contract (`[EqBand; 6]`).
@@ -177,6 +177,7 @@ impl VocalChain {
         if self.params.bypass {
             return (l, r);
         }
+        let (l, r) = (finite_or_zero(l), finite_or_zero(r));
         let yl = self.channels[0].process(l);
         let yr = self.channels[1].process(r);
         let (wl, wr) = (self.sat.process(yl), self.sat.process(yr));

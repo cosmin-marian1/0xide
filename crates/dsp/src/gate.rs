@@ -8,6 +8,8 @@ const HYSTERESIS_DB: f32 = 6.0;
 /// Gain ramp times.
 const OPEN_MS: f32 = 5.0;
 const CLOSE_MS: f32 = 120.0;
+/// Below this, snap the gain to zero to keep denormals out of the chain.
+const FLUSH_THRESHOLD: f32 = 1.0e-30;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Gate {
@@ -15,7 +17,8 @@ pub struct Gate {
     gain: f32,
     open: bool,
     thresh_db: f32,
-    fs: f32,
+    open_coeff: f32,
+    close_coeff: f32,
 }
 
 impl Default for Gate {
@@ -25,7 +28,8 @@ impl Default for Gate {
             gain: 0.0,
             open: false,
             thresh_db: -60.0,
-            fs: 48_000.0,
+            open_coeff: 0.0,
+            close_coeff: 0.0,
         };
         g.set_sample_rate(48_000.0);
         g.set_thresh_db(-60.0);
@@ -35,9 +39,10 @@ impl Default for Gate {
 
 impl Gate {
     pub fn set_sample_rate(&mut self, fs: f32) {
-        self.fs = fs;
         // Detector: fast to open, slow to close (we smooth the gain separately).
         self.env.set_times(fs, 1.0, 60.0);
+        self.open_coeff = (-1.0 / (fs * OPEN_MS / 1_000.0)).exp();
+        self.close_coeff = (-1.0 / (fs * CLOSE_MS / 1_000.0)).exp();
     }
 
     pub fn set_thresh_db(&mut self, db: f32) {
@@ -65,13 +70,15 @@ impl Gate {
         }
 
         let target = if self.open { 1.0 } else { 0.0 };
-        let ms = if target > self.gain {
-            OPEN_MS
+        let coeff = if target > self.gain {
+            self.open_coeff
         } else {
-            CLOSE_MS
+            self.close_coeff
         };
-        let coeff = (-1.0 / (self.fs * ms / 1_000.0)).exp();
         self.gain = coeff * self.gain + (1.0 - coeff) * target;
+        if self.gain < FLUSH_THRESHOLD {
+            self.gain = 0.0;
+        }
         x * self.gain
     }
 }

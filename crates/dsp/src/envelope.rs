@@ -50,6 +50,10 @@ impl Envelope {
         } else {
             self.rel * self.env + (1.0 - self.rel) * a
         };
+        // Snap to zero instead of decaying through the denormal range.
+        if self.env < 1.0e-30 {
+            self.env = 0.0;
+        }
         self.env
     }
 

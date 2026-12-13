@@ -4,7 +4,7 @@
 //! exact sample that exceeds the ceiling (instant attack) and releasing slowly.
 //! The final `clamp` is a numerical safety net only.
 
-use crate::db_to_lin;
+use crate::{db_to_lin, finite_or_zero};
 
 const RELEASE_MS: f32 = 50.0;
 
@@ -61,6 +61,7 @@ impl Limiter {
     /// Process one stereo frame. Returns the linked-gain applied.
     #[inline]
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let (l, r) = (finite_or_zero(l), finite_or_zero(r));
         let peak = l.abs().max(r.abs());
         if peak > self.ceiling {
             let needed = self.ceiling / peak;
@@ -119,6 +120,16 @@ mod tests {
             assert!((y - x).abs() < 1.0e-6);
         }
         assert_eq!(l.reduction_db(), 0.0);
+    }
+
+    #[test]
+    fn non_finite_input_cannot_poison_the_limiter() {
+        let mut l = Limiter::default();
+        for x in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1.0] {
+            let (y, _) = l.process_frame(x, x);
+            assert!(y.is_finite(), "output = {y} for input = {x}");
+            assert!(y.abs() <= l.ceiling() + 1.0e-6);
+        }
     }
 
     #[test]
