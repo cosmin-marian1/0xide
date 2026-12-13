@@ -109,7 +109,7 @@ pub struct OxideApp {
 
 impl OxideApp {
     pub fn new(engine: Box<dyn EngineBridge>) -> Self {
-        Self {
+        let mut app = Self {
             engine,
             bpm: 128.0,
             beat_path: "beat.wav".to_owned(),
@@ -120,7 +120,7 @@ impl OxideApp {
             beat_solo: false,
             vocal_mute: false,
             vocal_solo: false,
-            params: VocalChainParams::default(),
+            params: dsp::vocal(),
             selected_eq_band: 0,
             provider: Provider::Ollama,
             model: "llama3.2".to_owned(),
@@ -129,9 +129,11 @@ impl OxideApp {
             ai_explanation: "Apasă Analyze & Mix pentru o propunere de lanț vocal.".to_owned(),
             ai_busy: false,
             ai_rx: None,
-            status_line: "Pregătit".to_owned(),
+            status_line: "Pregătit (preset Vocal)".to_owned(),
             visualizer: AsciiVisualizer::default(),
-        }
+        };
+        app.push_vocal_params();
+        app
     }
 
     fn send_engine(&mut self, cmd: EngineCommand, ok_status: Option<String>) {
@@ -388,8 +390,14 @@ impl OxideApp {
                         .color(theme::TEXT_PRIMARY),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Reset").clicked() {
-                        self.params = VocalChainParams::default();
+                    if ui.button("Neutral").clicked() {
+                        self.params = dsp::neutral();
+                        self.status_line = "Preset Neutral aplicat".to_owned();
+                        changed = true;
+                    }
+                    if ui.button("Vocal").clicked() {
+                        self.params = dsp::vocal();
+                        self.status_line = "Preset Vocal aplicat".to_owned();
                         changed = true;
                     }
                     let bypass_label = if self.params.bypass {
