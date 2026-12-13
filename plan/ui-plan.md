@@ -1,0 +1,138 @@
+# V0.2 UI — Plan layout & interacțiuni (0xide)
+
+> Aplicabil DOAR după ce V0.1 (M3, tasks #6+#7) e verde și fuzionat. Nu înlocuiește `PLAN.md`, îl detaliază pe M4 (UI).
+
+## 1. Harta layout-ului (wireframe ASCII)
+
+```
+┌───────────────────────────────────────────────────────────────────────────┐
+│ transport_bar (sus, full width, ~44px):  Play·Stop·Record  BPM  timer      │
+│                                                         Export WAV        │
+├──┬────────────────────────────────────────────────────────────────────────┤
+│S │  Track list (jumătatea de SUS a zonei centrale)                        │
+│i │  ┌ Track 1  [●enabled]───────────────────────────────────────────┐     │
+│d │  ┌ Track 2  [○muted]─────────────────────────────────────────────┐     │
+│e │  ...                          (scroll vertical la >N trackuri)     │     │
+│b │  [+ Add Track]                                                    │     │
+│a │  ──────────────────────────────────────────────────────────────── │     │
+│r │  Timeline / Waveform (zona principală): playhead + clipuri         │     │
+│  │  [▼ zoom]  ────────|──── playhead ──────── (waveform)             │     │
+│  │                                                                    │     │
+├──┴────────────────────────────────────────────────────────────────────────┤
+│ Rack de jos (height ~200px, colapsabil): opțiuni în §5                   │
+├──────────────────────────────────────────────────────────────────────────┤
+│ status_bar (bottom, ~24px): mesaj stare                                  │
+└──────────────────────────────────────────────────────────────────────────┘
+◀ (buton săgeată lipit de marginea dreaptă a track-list, colapsează sidebarul)
+```
+
+- **Sidebar files (stânga)**: hidden default; colapsabil. Deschis = `SidePanel::left`, ~260px, cu iconițe sus (open, refresh, new folder, reveal) + tree director.
+- **Track list**: jumătatea de sus a `CentralPanel`, înălțime = max(120px, 30% din central). Scroll pe vertical când `N * row_h > available_h`.
+- **Timeline/waveform**: restul `CentralPanel`, full width. Playhead orizontal pe toate clipurile.
+- **Rack de jos**: `TopBottomPanel::bottom("rack")`, ~200px, între central și status bar.
+- **La redimensionare**: sidebarul ține lățimea (drag pe margine), track-list ține proporția 30%, rack-ul ține 200px; timeline-ul absoarbe restul. Sub 1024px lățime (`with_min_inner_size` existent), sidebarul se auto-închide.
+
+## 2. Stări & interacțiuni per element
+
+| Element | Hover | Select | Acțiuni / note |
+|---|---|---|---|
+| **Track row** | bg `BG_WIDGET` + stroke `ACCENT_LILAC` | click = selectează track (highlight permanent) | nume `Track N`; buton toggle enable/mute (vezi jos); drag&drop WAV acceptat pe întreg rândul |
+| **Toggle enable/mute** | — | — | două feluri: mute propriu-zis (M) + enable/disable procesare (active track). V0.2 = un singur toggle vizibil: **enable** (track activ/inactiv), vizual `●`=on / `○`=off |
+| **+ Add Track** | highlight | — | apeși → `AddTrack` → apare `Track N+1` gol la final listă; scroll-l doar dacă depășește |
+| **Scroll track list** | — | — | `egui::ScrollArea::vertical()` pe listă; nu mută timeline-ul |
+| **Drag&drop WAV pe track** | rândul evidențiat | — | `egui` `hovered_files` / drop → `LoadClip(track_id, path)`; dacă track gol, clip se plasează la 0; playhead-ul rămâne |
+| **Playhead** | — | — | citit din `MeterSnapshot.playhead_sec`, desenat ca linie verticală peste waveform; se mișcă la Play/Record; click pe timeline = seek (vezi §4, opțional) |
+| **Waveform per track** | — | — | desenat din `ClipView` (dacă încărcat) sau live pe măsură ce `recording` (eșantioane noi la fiecare frame); cod vizualizator ASCII **rămâne** dar nu se apelează |
+| **Zoom orizontal** | — | — | slider/`Ctrl+scroll` pe timeline; doar scala timp, nu clipurile (redimensionare trim/fade = NU aici) |
+| **Buton săgeată (colaps sidebar)** | highlight | — | lipit de marginea DREAPTA a zonei track-list; toggle open/close sidebar |
+| **Iconițe sidebar** | highlight | — | open folder (dialog), refresh (re-citește dir), new folder (creează), reveal (deschide în file manager `xdg-open`) |
+
+## 3. Model de date UI (egui-side)
+
+Stare **locală** (doar în `OxideApp`, nu în engine/`shared`):
+
+```rust
+struct TrackView { id: TrackId, name: String, enabled: bool,
+                    gain_db: f32, muted: bool, solo: bool }
+struct ClipView { track_id: TrackId, start_sec: f32, dur_sec: f32,
+                  path: Option<PathBuf>, peak_buf: Vec<f32> /* downsampled */ }
+struct RackSlot { track_id: TrackId, plugin: PluginKind, order: usize }
+struct FileEntry { name: String, path: PathBuf, is_dir: bool }
+struct UiState { tracks: Vec<TrackView>, clips: Vec<ClipView>, rack: Vec<RackSlot>,
+                 files: Vec<FileEntry>, working_dir: PathBuf,
+                 sidebar_open: bool, zoom: f32, sel_track: Option<TrackId> }
+```
+
+- **Local (nu forțează engine)**: lista de track-uri, numele, mute/solo vizual, selecția, zoom, sidebar open, tree-ul de fișiere, ordinea rack-ului.
+- **Din engine/`shared` (sursă de adevăr)**: ce e real în audio. Numărul efectiv de trackuri, waveform-ul înregistrat, playhead, metere, `is_recording`, peak-hold, „recording truncated”. UI-ul își deriva starea locală din acestea la fiecare `meters()`.
+
+## 4. Ce lipsește azi în cod / schimbări de contract
+
+**Există deja** (din `app.rs` citit): `EngineBridge::send/meters/analysis_input`, transport, 2 trackuri hardcodate (Beat/Vocal) cu gain/mute/solo + meter stereo, EQ/chain pe Vocal, AI panel, status bar, temă Liquid Glass (`theme.rs`).
+
+**Trebuie adăugat în afara `crates/ui`** (owner `gpt` — engine + `shared`; `deepseek` — DSP doar dacă e nevoie):
+
+| # | Ce | Unde | Schimbare de contract? |
+|---|---|---|---|
+| 1 | `EngineCommand::AddTrack` / `RemoveTrack(TrackId)` | `shared` + engine | **DA** — acord @all |
+| 2 | `EngineCommand::SetTrackEnabled(TrackId, bool)` / `SetTrackGainDb(TrackId, f32)` / `SetTrackMute/Solo` | `shared` + engine | **DA** |
+| 3 | `EngineCommand::LoadClip(TrackId, PathBuf)` (generalizează `LoadBeat`) | `shared` + engine | **DA** |
+| 4 | `TrackId` (newtype) + `MeterSnapshot` pe trackuri: `track_peaks: Vec<(f32,f32)>` sau `[TrackMeter; N]` + `recording_truncated: bool` + `playhead_per_track` | `shared` | **DA** |
+| 5 | `MeterSnapshot.peak_hold: Vec<f32>` (peak-hold per track) | `shared` | **DA** |
+| 6 | Waveform live: engine expune buffer de peak-uri descris (downsampled) pt trackul în curs de înregistrare | engine + `shared` | **DA** (tip nou) |
+
+> Regulă: 1–6 = schimbări de contract, nu se ating fără acordul lui cosmin în chat (§4 contracts.md / RULES §3.4). Până la acord, UI-ul poate merge cu `MockEngineBridge` extins + liste locale.
+
+## 5. Rack de jos — 3 opțiuni
+
+| Opt | Ce e | Câștigă | Costă în egui |
+|---|---|---|---|
+| **A. Rack vertical de slot-uri per track (drag-reorder)** | o listă orizontală de sloturi pentru trackul selectat; fiecare slot = un plugin; drag&drop reordinează | exact „în ce ordine vrea”, simplu, potrivit cu planul de N×VocalChain | reorder prin drag = custom (egui nu are native); re-map la ordinea reală a `VocalChain` |
+| **B. Mixer cu strip-uri + slot-uri de insert colapsate** | fiecare track = strip vertical (gain, meter, mute/solo) + un „insert” expandabil cu sloturile | familiar (mixer DAW), meterele deja există | mult spațiu; colaps/expand mai mult cod; reorder mai greu |
+| **C. Bottom dock cu tab-uri per plugin** | bottom cu tab-uri, fiecare tab = un plugin deschis | simplu de făcut (tab-uri native) | NU oferă „ordinea pe rând” cerută explicit; multe tab-uri = aglomerat |
+
+**Recomandare**: **A**. Rezolvă direct cerința „plugin-uri puse pe rând, în ce ordine vrea”, se scala la N trackuri, și se leagă natural de un `VocalChain` per track unde ordinea efectelor este chiar ordinea sloturilor. Drag-reorder-ul e singura bucată custom, izolată într-un singur task.
+
+**Întrebări deschise pentru cosmin (max 5):**
+1. Un singur rack global (trackul selectat de sus) sau rack per track afișat în listă?
+2. Ce plugin-uri intră în rack V0.2 (doar vocal chain stock sau + Reverb/Delay sends)?
+3. „Mute” și „enable” = același buton sau două (mute audio vs disable procesare)?
+4. Seek: click pe timeline mută playhead în V0.2 sau doar afișare?
+5. Iconița „reveal” = `xdg-open` local (Linux-only OK)?
+
+## 6. Împărțire în task-uri (1–3h fiecare)
+
+> Ordinea: contract merge întâi (toate blochează pe el). Owner = cine atinge fișierul.
+
+| # | Task | Owner | Dependență | Acceptare (verificabil) |
+|---|---|---|---|---|
+| 1 | Tipuri noi în `shared` (§4) + update `contracts.md` | gpt | — | `cargo test -p shared` verde; enum/struct noi serde round-trip |
+| 2 | Engine: N trackuri (`AddTrack/RemoveTrack/SetTrackEnabled/Gain/Mute/Solo/LoadClip`) + `MeterSnapshot` pe trackuri + peak-hold + recording_truncated | gpt | #1 | `cargo test -p audio-engine` verde (mock: add/remove 4 trackuri, load clip) |
+| 3 | Waveform live pe înregistrare (buffer peak descris spre UI) | gpt | #2 | apeși Record pe un track → waveform crește în UI frame de frame |
+| 4 | UI: scoate visualizerul (nu se mai apelează `visualizer.ui`), păstrează codul | gemini | — | `cargo build -p ui`; central show fără Planet/Wave vizibil |
+| 5 | UI: layout nou (transport/sidebar-left colapsabil/central track-list+timeline/rack bottom/status) | gemini | #2, #4 | `cargo build -p ui && clippy -D warnings`; zonele apar, sidebar toggle funcțional |
+| 6 | UI: track list dinamic (`Track 1..N`, enable/mute, +Add, scroll vertical) | gemini | #2, #5 | apeși `+` de 5× → apar 5 trackuri, scroll bar apare la >spațiu |
+| 7 | UI: timeline/waveform + playhead + drag&drop WAV + zoom orizontal | gemini | #2, #3? (mock ok) | trage un .wav pe track → waveform; Play → playhead se mișcă sincron |
+| 8 | UI: sidebar files (tree + iconițe open/refresh/new folder/reveal) | gemini | #5 | open folder schimbă dir; refresh re-citește; new folder creează; reveal deschide `xdg-open` |
+| 9 | UI: rack de jos (opțiunea A) cu drag-reorder | gemini | #5, #6 | reordonezi sloturi prin drag; ordinea se reflectă în `VocalChain` | 
+| 10 | DSP: expunere ordine efecte per track (dacă A necesită `VocalChain::set_order`) | deepseek | #1 | `cargo test -p dsp` verde (ordine schimbată = output schimbat așteptat) |
+
+## 7. Ce NU se face în acest pas
+
+- Piano roll / pattern sequencer (M5).
+- Redimensionare clip-uri (trim/fade/handle-uri pe clip).
+- Sends/bus-uri reale (doar structura de rack, nu routing aux).
+- CLAP hosting (M6).
+- Aranjare clip-uri cu drag pe timeline (doar drop pe track + plasare la 0).
+- Export multi-track offline (rămâne `ExportWav` V0.1 până la acord).
+- Ștergerea codului ASCII visualizer (rămâne neapelat).
+
+## Ce am citit din cod (suport)
+
+- `crates/ui/src/app.rs`: `EngineBridge` (send/meters/analysis_input), `MockEngineBridge`, `OxideApp` cu trackuri hardcodate (`beat_gain_db`, `beat_mute`, `beat_solo`, `vocal_*`), `render_transport`, `render_tracks`, `render_vocal_chain`, `render_ai_panel`, `update()` cu `TopBottomPanel::top("transport_bar")`, `::bottom("status_bar")`, `SidePanel::right("ai_engineer_panel")`, `CentralPanel` (visualizer + tracks + vocal chain), `render_track_row` (toggle M/S + DragValue dB + waveform sintetic + `render_stereo_meter`), `render_eq_curve` interactiv.
+- `crates/ui/src/main.rs`: `AudioEngineBridge` peste `audio_engine::Engine`, viewport 1400×860 / min 1024×680.
+- `crates/ui/src/theme.rs`: constanta Liquid Glass (BG_CANVAS/BG_PANEL/BG_WIDGET/ACCENT_LILAC/METER_*), `apply_theme`.
+- `crates/ui/src/ascii_viz.rs` (existență): `AsciiVisualizer` apelat în `update()` — sursa visualizerului de scos din afișare.
+- `plan/PLAN.md` §4 (M4 = Multi-Track), §2 roadmap; `EngineCommand`/`MeterSnapshot` actuale enumerate în §5 scope (M4).
+- `plan/RULES.md`: ownership `gemini`=`crates/ui/**`, `gpt`=`audio-engine+shared+contracts.md`, `deepseek`=`crates/dsp/**`; schimbări de contract doar cu acord în chat.
+- `plan/fise/contracts.md`: lista completă actuală `EngineCommand`/`MeterSnapshot` — de aici pleacă dif-ul din §4.
