@@ -10,7 +10,7 @@ use std::sync::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use dsp::VocalChain;
-use graph::{mix_frame, Control, Graph};
+use graph::{mix_frame, Capture, Control, Graph};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{EngineCommand, MeterSnapshot, VocalChainParams};
 use wav::Beat;
@@ -24,6 +24,7 @@ const MAX_RECORD_SECONDS: usize = 120;
 pub struct Engine {
     beat: Option<Beat>,
     voice: Vec<f32>,
+    recording_truncated: bool,
     params: VocalChainParams,
     beat_gain: f32,
     vocal_gain: f32,
@@ -35,7 +36,7 @@ struct Active {
     input: Option<cpal::Stream>,
     microphone: Option<Producer<f32>>,
     control: Producer<Control>,
-    recorded: Consumer<Option<f32>>,
+    recorded: Consumer<Capture>,
     meters: triple_buffer::Output<MeterSnapshot>,
     failed: Arc<AtomicBool>,
     sample_rate: u32,
@@ -52,6 +53,7 @@ impl Engine {
         Self {
             beat: None,
             voice: Vec::new(),
+            recording_truncated: false,
             params: VocalChainParams::default(),
             beat_gain: 1.0,
             vocal_gain: 1.0,
@@ -116,6 +118,12 @@ impl Engine {
         self.active
             .as_mut()
             .map_or_else(empty_snapshot, |active| *active.meters.read())
+    }
+
+    /// Whether the current take stopped after reaching capture capacity.
+    pub fn recording_truncated(&mut self) -> bool {
+        self.drain_recording();
+        self.recording_truncated
     }
 
     pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
@@ -187,8 +195,12 @@ impl Engine {
         if let Some(active) = &mut self.active {
             while let Ok(sample) = active.recorded.pop() {
                 match sample {
-                    Some(sample) => self.voice.push(sample),
-                    None => self.voice.clear(),
+                    Capture::Sample(sample) => self.voice.push(sample),
+                    Capture::Start => {
+                        self.voice.clear();
+                        self.recording_truncated = false;
+                    }
+                    Capture::Truncated => self.recording_truncated = true,
                 }
             }
         }
@@ -254,6 +266,7 @@ impl Engine {
             input,
             recorded,
             meters,
+            previous_peaks: empty_snapshot(),
             sample_rate,
             beat_gain: self.beat_gain,
             vocal_gain: self.vocal_gain,

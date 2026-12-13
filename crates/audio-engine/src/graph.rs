@@ -14,14 +14,21 @@ pub(crate) enum Control {
     VocalGain(f32),
 }
 
+pub(crate) enum Capture {
+    Start,
+    Sample(f32),
+    Truncated,
+}
+
 pub(crate) struct Graph {
     pub(crate) beat: Vec<Frame>,
     pub(crate) voice: Vec<f32>,
     pub(crate) dsp: VocalChain,
     pub(crate) control: Consumer<Control>,
     pub(crate) input: Consumer<f32>,
-    pub(crate) recorded: Producer<Option<f32>>,
+    pub(crate) recorded: Producer<Capture>,
     pub(crate) meters: triple_buffer::Input<MeterSnapshot>,
+    pub(crate) previous_peaks: MeterSnapshot,
     pub(crate) sample_rate: u32,
     pub(crate) beat_gain: f32,
     pub(crate) vocal_gain: f32,
@@ -50,7 +57,10 @@ impl Graph {
                     for _ in 0..self.input.slots() {
                         let _ = self.input.pop();
                     }
-                    let _ = self.recorded.push(None);
+                    if self.recorded.slots() < 2 {
+                        continue;
+                    }
+                    let _ = self.recorded.push(Capture::Start);
                     self.recording = true;
                     self.playing = true;
                     self.cursor = 0;
@@ -70,10 +80,12 @@ impl Graph {
             if self.playing {
                 let beat = self.beat.get(self.cursor).copied().unwrap_or_default();
                 if self.recording {
-                    if self.cursor < self.voice.len() && self.recorded.push(Some(input)).is_ok() {
+                    if self.cursor < self.voice.len() && self.recorded.slots() > 1 {
+                        let _ = self.recorded.push(Capture::Sample(input));
                         self.voice[self.cursor] = input;
                         self.voice_len = self.cursor + 1;
                     } else {
+                        let _ = self.recorded.push(Capture::Truncated);
                         self.recording = false;
                     }
                 }
@@ -104,6 +116,22 @@ impl Graph {
                 output[2..].fill(T::from_sample(0.0));
             }
         }
+        // Release by 20 dB per second, independent of callback size.
+        let seconds = (data.len() / channels) as f32 / self.sample_rate as f32;
+        let decay = 10.0_f32.powf(-seconds);
+        snapshot.beat_peak_l = snapshot
+            .beat_peak_l
+            .max(self.previous_peaks.beat_peak_l * decay);
+        snapshot.beat_peak_r = snapshot
+            .beat_peak_r
+            .max(self.previous_peaks.beat_peak_r * decay);
+        snapshot.vocal_peak_l = snapshot
+            .vocal_peak_l
+            .max(self.previous_peaks.vocal_peak_l * decay);
+        snapshot.vocal_peak_r = snapshot
+            .vocal_peak_r
+            .max(self.previous_peaks.vocal_peak_r * decay);
+        self.previous_peaks = snapshot;
         snapshot.playhead_sec = self.cursor as f32 / self.sample_rate as f32;
         snapshot.is_playing = self.playing;
         snapshot.is_recording = self.recording;
@@ -153,6 +181,7 @@ mod tests {
             input,
             recorded,
             meters,
+            previous_peaks: empty_snapshot(),
             sample_rate: 48_000,
             beat_gain: 1.0,
             vocal_gain: 1.0,
@@ -165,12 +194,12 @@ mod tests {
         assert!(commands.push(Control::StartRecord).is_ok());
         graph.render(&mut output, 2);
         assert!(snapshot.read().is_recording);
-        assert_eq!(take.pop().unwrap(), None);
-        assert_eq!(take.pop().unwrap(), Some(0.0));
+        assert!(matches!(take.pop().unwrap(), Capture::Start));
+        assert!(matches!(take.pop().unwrap(), Capture::Sample(0.0)));
 
         microphone.push(0.25).unwrap();
         graph.render(&mut output, 2);
-        assert_eq!(take.pop().unwrap(), Some(0.25));
+        assert!(matches!(take.pop().unwrap(), Capture::Sample(0.25)));
         assert_eq!(output, [0.5, 0.25]);
 
         assert!(commands.push(Control::Stop).is_ok());
@@ -179,5 +208,17 @@ mod tests {
         graph.render(&mut output, 2);
         assert_eq!(output, [0.5, 0.25]);
         assert!(!snapshot.read().is_recording);
+        graph.render(&mut output, 2);
+        assert!(snapshot.read().beat_peak_l > 0.24);
+        assert!(snapshot.read().beat_peak_l < 0.25);
+
+        commands.push(Control::StartRecord).ok().unwrap();
+        graph.render(&mut [0.0_f32; 10], 2);
+        assert!(!snapshot.read().is_recording);
+        assert!(matches!(take.pop().unwrap(), Capture::Start));
+        for _ in 0..4 {
+            assert!(matches!(take.pop().unwrap(), Capture::Sample(_)));
+        }
+        assert!(matches!(take.pop().unwrap(), Capture::Truncated));
     }
 }
