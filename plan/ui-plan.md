@@ -93,12 +93,28 @@ struct UiState { tracks: Vec<TrackView>, clips: Vec<ClipView>, rack: Vec<RackSlo
 
 **Recomandare**: **A**. Rezolvă direct cerința „plugin-uri puse pe rând, în ce ordine vrea”, se scala la N trackuri, și se leagă natural de un `VocalChain` per track unde ordinea efectelor este chiar ordinea sloturilor. Drag-reorder-ul e singura bucată custom, izolată într-un singur task.
 
+### 5.1 Opțiunea D — hibrid FL × Ableton (decizia lui cosmin, 22:24)
+
+Cerința „pot combina sistemul de la Ableton cu cel de la FL?” se rezolvă cel mai bine așa: **track-ul e unitatea (Ableton)**, **playlist-ul arată ca la FL**, iar **rack-ul de jos are două moduri pe aceleași date**.
+
+| Ce | Împrumutat de la | Cum arată la noi |
+|---|---|---|
+| Track = sursă + lanț de device-uri ordonat | Ableton | un track are exact un `source` (vocal live / fișier beat) + `Vec<DeviceSlot>` ordonat; gain, mute, solo, meter |
+| Playlist cu lane-uri numerotate generic, `+` jos, scroll | FL | `Track 1..N` în jumătatea de sus, clip-uri cu waveform pe lane |
+| Device chain a track-ului selectat, orizontal, drag-reorder | Ableton (device view) | modul **Chain** din rack-ul de jos |
+| Mixer cu coloane per track, fadere, sends | FL | modul **Mixer** din rack-ul de jos — același model de date, doar altă vedere |
+| Un singur toggle între Chain / Mixer | — | buton în header-ul rack-ului; starea trăiește în `UiState`, nu în engine |
+
+De ce nu strică nimic: `Chain` și `Mixer` citesc aceleași `TrackView` + `DeviceSlot`; engine-ul are nevoie doar de „ordinea device-urilor per track” (task #10, `dsp::VocalChain::set_order`) și de gain/mute/solo per track (task #2).
+
+Ce NU împrumutăm acum din Ableton: Session view / clip launching (scenes) — nu are sens pentru Vocal Studio și ar tripla scopul.
+
 **Întrebări deschise pentru cosmin (max 5):**
 1. Un singur rack global (trackul selectat de sus) sau rack per track afișat în listă?
 2. Ce plugin-uri intră în rack V0.2 (doar vocal chain stock sau + Reverb/Delay sends)?
 3. „Mute” și „enable” = același buton sau două (mute audio vs disable procesare)?
 4. Seek: click pe timeline mută playhead în V0.2 sau doar afișare?
-5. Iconița „reveal” = `xdg-open` local (Linux-only OK)?
+5. ~~Iconița „reveal” = `xdg-open` local?~~ **Decis: da**, `xdg-open` e ok (`std::process::Command::new("xdg-open").arg(path)`; refuză path-uri care nu sunt sub `working_dir`).
 
 ## 6. Împărțire în task-uri (1–3h fiecare)
 
