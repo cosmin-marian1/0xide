@@ -1,0 +1,58 @@
+# Contracte comune — 0xide (`crates/shared`)
+
+> Aceste tipuri sunt sursa unică de adevăr între `audio-engine`, `dsp`, `ai-mixer` și `ui`.
+> **Nu schimba semnăturile fără acord în chat (`@all`).**
+
+## 1. `VocalChainParams` (trimis de `ai-mixer` și `ui` către `dsp`)
+```rust
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EqBand {
+    pub freq_hz: f32,   // clamp: 20.0 ..= 20_000.0
+    pub gain_db: f32,   // clamp: -18.0 ..= 18.0
+    pub q: f32,         // clamp: 0.3 ..= 12.0
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VocalChainParams {
+    pub bypass: bool,
+    pub hpf_hz: f32,              // clamp: 20.0 ..= 250.0
+    pub gate_thresh_db: f32,      // clamp: -80.0 ..= -10.0
+    pub eq_bands: [EqBand; 6],
+    pub deess_freq_hz: f32,       // clamp: 4_000.0 ..= 10_000.0
+    pub deess_thresh_db: f32,     // clamp: -40.0 ..= 0.0
+    pub comp_thresh_db: f32,      // clamp: -48.0 ..= 0.0
+    pub comp_ratio: f32,          // clamp: 1.0 ..= 12.0
+    pub comp_attack_ms: f32,      // clamp: 1.0 ..= 100.0
+    pub comp_release_ms: f32,     // clamp: 20.0 ..= 500.0
+    pub comp_makeup_db: f32,      // clamp: -6.0 ..= 18.0
+    pub sat_drive: f32,           // clamp: 0.0 ..= 1.0
+    pub sat_mix: f32,             // clamp: 0.0 ..= 1.0
+    pub limiter_ceiling_db: f32,  // clamp: -6.0 ..= -0.1
+}
+```
+
+## 2. `AudioAnalysisReport` (produs de `dsp::analyzer`, consumat de `ai-mixer`)
+```rust
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioAnalysisReport {
+    pub sample_rate: u32,
+    pub duration_sec: f32,
+    pub integrated_lufs: f32,
+    pub true_peak_db: f32,
+    pub rms_db: f32,
+    pub crest_factor_db: f32,
+    pub noise_floor_db: f32,
+    // Energie medie relativă pe benzi (dB):
+    pub band_sub_db: f32,       // 20–80 Hz
+    pub band_mud_db: f32,       // 180–400 Hz
+    pub band_boxy_db: f32,      // 400–900 Hz
+    pub band_presence_db: f32,  // 2–5 kHz
+    pub band_sibilance_db: f32, // 5–9 kHz
+    pub band_air_db: f32,       // 10–16 kHz
+}
+```
+
+## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
+- `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
+- `MeterSnapshot` (Copy, trimis prin `triple_buffer`): `vocal_peak_l`, `vocal_peak_r`, `beat_peak_l`, `beat_peak_r`, `comp_gr_db`, `playhead_sec`, `is_playing`, `is_recording`.
