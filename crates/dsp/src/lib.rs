@@ -17,11 +17,13 @@ mod deess;
 mod envelope;
 mod gate;
 mod limiter;
+mod presets;
 mod sat;
 
 pub use analyzer::Analyzer;
 pub use biquad::Biquad;
 pub use chain::{ChainMeters, VocalChain};
+pub use presets::{neutral, vocal};
 pub use shared::{EqBand, VocalChainParams};
 
 /// Sample rate used when the caller passes a non-finite or non-positive value.
