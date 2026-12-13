@@ -12,7 +12,7 @@ use shared::{
     VocalChainParams,
 };
 
-use crate::ascii_viz::AsciiVisualizer;
+use crate::browser::FileBrowser;
 use crate::theme;
 
 pub trait EngineBridge {
@@ -54,6 +54,9 @@ impl EngineBridge for MockEngineBridge {
     }
 
     fn meters(&mut self) -> MeterSnapshot {
+        if self.is_playing {
+            self.playhead_sec += 1.0 / 30.0;
+        }
         let base = if self.is_playing { 0.45 } else { 0.0 };
         let beat_scale = db_to_lin(self.beat_gain_db).min(1.0);
         let vocal_scale = db_to_lin(self.vocal_gain_db).min(1.0);
@@ -83,17 +86,82 @@ impl EngineBridge for MockEngineBridge {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BottomMode {
+    Chain,
+    Mixer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChainDevice {
+    Hpf,
+    Gate,
+    Eq,
+    DeEsser,
+    Comp,
+    Sat,
+    Limiter,
+}
+
+impl ChainDevice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hpf => "HPF",
+            Self::Gate => "Gate",
+            Self::Eq => "EQ 6-Band",
+            Self::DeEsser => "De-Esser",
+            Self::Comp => "Compressor",
+            Self::Sat => "Saturation",
+            Self::Limiter => "Limiter",
+        }
+    }
+
+    fn is_reorderable(self) -> bool {
+        !matches!(self, Self::Sat | Self::Limiter)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TrackView {
+    id: usize,
+    name: String,
+    enabled: bool,
+    gain_db: f32,
+    muted: bool,
+    solo: bool,
+    clip_path: Option<PathBuf>,
+    waveform: Vec<f32>,
+}
+
+impl TrackView {
+    fn new(id: usize, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            enabled: true,
+            gain_db: 0.0,
+            muted: false,
+            solo: false,
+            clip_path: None,
+            waveform: Vec::new(),
+        }
+    }
+}
+
 pub struct OxideApp {
     engine: Box<dyn EngineBridge>,
     bpm: f32,
-    beat_path: String,
     export_path: String,
-    beat_gain_db: f32,
-    vocal_gain_db: f32,
-    beat_mute: bool,
-    beat_solo: bool,
-    vocal_mute: bool,
-    vocal_solo: bool,
+    tracks: Vec<TrackView>,
+    selected_track: usize,
+    timeline_zoom: f32,
+    sidebar_open: bool,
+    ai_drawer_open: bool,
+    rack_open: bool,
+    bottom_mode: BottomMode,
+    chain_order: [ChainDevice; 5],
+    selected_device: ChainDevice,
+    browser: FileBrowser,
     params: VocalChainParams,
     selected_eq_band: usize,
     provider: Provider,
@@ -104,7 +172,6 @@ pub struct OxideApp {
     ai_busy: bool,
     ai_rx: Option<Receiver<Result<AiEngineerResponse, AiError>>>,
     status_line: String,
-    visualizer: AsciiVisualizer,
 }
 
 impl OxideApp {
@@ -112,14 +179,28 @@ impl OxideApp {
         let mut app = Self {
             engine,
             bpm: 128.0,
-            beat_path: "beat.wav".to_owned(),
             export_path: "export_mix.wav".to_owned(),
-            beat_gain_db: 0.0,
-            vocal_gain_db: 0.0,
-            beat_mute: false,
-            beat_solo: false,
-            vocal_mute: false,
-            vocal_solo: false,
+            tracks: vec![
+                TrackView::new(1, "Track 1 (Beat)"),
+                TrackView::new(2, "Track 2 (Vocal)"),
+                TrackView::new(3, "Track 3"),
+                TrackView::new(4, "Track 4"),
+            ],
+            selected_track: 1,
+            timeline_zoom: 1.0,
+            sidebar_open: false,
+            ai_drawer_open: false,
+            rack_open: true,
+            bottom_mode: BottomMode::Chain,
+            chain_order: [
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+            ],
+            selected_device: ChainDevice::Eq,
+            browser: FileBrowser::default(),
             params: dsp::vocal(),
             selected_eq_band: 0,
             provider: Provider::Ollama,
@@ -130,7 +211,6 @@ impl OxideApp {
             ai_busy: false,
             ai_rx: None,
             status_line: "Pregătit (preset Vocal)".to_owned(),
-            visualizer: AsciiVisualizer::default(),
         };
         app.push_vocal_params();
         app
@@ -154,25 +234,36 @@ impl OxideApp {
         self.send_engine(EngineCommand::UpdateVocalParams(self.params), None);
     }
 
-    fn effective_gain(&self, gain_db: f32, muted: bool, soloed: bool, other_soloed: bool) -> f32 {
-        if muted || (other_soloed && !soloed) {
-            -96.0
-        } else {
-            gain_db
+    fn sync_track_gains(&mut self) {
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        if let Some(beat) = self.tracks.first() {
+            let db = effective_track_db(beat, any_solo);
+            self.send_engine(EngineCommand::SetBeatGainDb(db), None);
+        }
+        if let Some(vocal) = self.tracks.get(1) {
+            let db = effective_track_db(vocal, any_solo);
+            self.send_engine(EngineCommand::SetVocalGainDb(db), None);
         }
     }
 
-    fn sync_track_gains(&mut self) {
-        let beat_db =
-            self.effective_gain(self.beat_gain_db, self.beat_mute, self.beat_solo, self.vocal_solo);
-        let vocal_db = self.effective_gain(
-            self.vocal_gain_db,
-            self.vocal_mute,
-            self.vocal_solo,
-            self.beat_solo,
-        );
-        self.send_engine(EngineCommand::SetBeatGainDb(beat_db), None);
-        self.send_engine(EngineCommand::SetVocalGainDb(vocal_db), None);
+    fn load_wav_into_track(&mut self, track_idx: usize, path: PathBuf) {
+        let peaks = sample_wav_preview(&path);
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.clip_path = Some(path.clone());
+            track.waveform = peaks;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        if track_idx == 0 {
+            self.send_engine(
+                EngineCommand::LoadBeat(path),
+                Some(format!("Beat încărcat pe Track 1: {name}")),
+            );
+        } else {
+            self.status_line = format!("Clip încărcat pe Track {}: {name}", track_idx + 1);
+        }
     }
 
     fn trigger_ai_mix(&mut self) {
@@ -295,6 +386,9 @@ impl OxideApp {
                         Some("Înregistrare oprită".to_owned()),
                     );
                 } else {
+                    if let Some(vocal) = self.tracks.get_mut(1) {
+                        vocal.waveform.clear();
+                    }
                     self.send_engine(
                         EngineCommand::StartRecord,
                         Some("Înregistrare activă".to_owned()),
@@ -321,6 +415,15 @@ impl OxideApp {
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ai_btn = egui::Button::new("AI Engineer").fill(if self.ai_drawer_open {
+                    theme::ACCENT_LILAC_DIM
+                } else {
+                    theme::BG_WIDGET
+                });
+                if ui.add(ai_btn).clicked() {
+                    self.ai_drawer_open = !self.ai_drawer_open;
+                }
+                ui.separator();
                 if ui.button("Export WAV").clicked() {
                     let path = PathBuf::from(self.export_path.trim());
                     let msg = format!("Export WAV -> {}", self.export_path);
@@ -331,74 +434,216 @@ impl OxideApp {
                         .desired_width(140.0)
                         .hint_text("export.wav"),
                 );
-                if ui.button("Load Beat").clicked() {
-                    let path = PathBuf::from(self.beat_path.trim());
-                    let msg = format!("Beat încărcat: {}", self.beat_path);
-                    self.send_engine(EngineCommand::LoadBeat(path), Some(msg));
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.beat_path)
-                        .desired_width(140.0)
-                        .hint_text("beat.wav"),
-                );
             });
         });
     }
 
-    fn render_tracks(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
-        let mut gain_changed = false;
-        panel_frame().show(ui, |ui| {
-            ui.label(RichText::new("Tracks").strong().color(theme::TEXT_PRIMARY));
-            ui.add_space(4.0);
-
-            gain_changed |= render_track_row(
-                ui,
-                "Beat",
-                &mut self.beat_gain_db,
-                &mut self.beat_mute,
-                &mut self.beat_solo,
-                meters.beat_peak_l,
-                meters.beat_peak_r,
-                theme::ACCENT_LILAC_DIM,
+    fn render_playlist(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
+        // Header bar: sidebar toggle arrow docked right of track header + timeline zoom
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Playlist")
+                    .strong()
+                    .size(14.0)
+                    .color(theme::TEXT_PRIMARY),
             );
-            ui.add_space(4.0);
-            gain_changed |= render_track_row(
-                ui,
-                "Vocal",
-                &mut self.vocal_gain_db,
-                &mut self.vocal_mute,
-                &mut self.vocal_solo,
-                meters.vocal_peak_l,
-                meters.vocal_peak_r,
-                theme::ACCENT_LILAC,
+            let arrow = if self.sidebar_open { "◀ Files" } else { "▶ Files" };
+            if ui
+                .small_button(arrow)
+                .on_hover_text("Deschide/închide Project Files")
+                .clicked()
+            {
+                self.sidebar_open = !self.sidebar_open;
+            }
+            ui.separator();
+            ui.label(RichText::new("Zoom").small().color(theme::TEXT_SECONDARY));
+            ui.add(
+                egui::Slider::new(&mut self.timeline_zoom, 0.5..=4.0)
+                    .show_value(false)
+                    .max_decimals(1),
             );
+            ui.label(
+                RichText::new(format!("{:.1}x", self.timeline_zoom))
+                    .small()
+                    .monospace()
+                    .color(theme::TEXT_SECONDARY),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Trage un .wav pe orice track sau alege din Files")
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                );
+            });
         });
+
+        ui.add_space(6.0);
+
+        let mut gain_changed = false;
+        let track_count = self.tracks.len();
+        let scroll_h = (ui.available_height() - 34.0).max(160.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("playlist_tracks_scroll")
+            .max_height(scroll_h)
+            .show(ui, |ui| {
+                for idx in 0..track_count {
+                    let is_selected = self.selected_track == idx;
+                    let (peak_l, peak_r) = match idx {
+                        0 => (meters.beat_peak_l, meters.beat_peak_r),
+                        1 => (meters.vocal_peak_l, meters.vocal_peak_r),
+                        _ => (0.0, 0.0),
+                    };
+                    let track = &mut self.tracks[idx];
+                    let row_fill = if is_selected {
+                        Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
+                    } else {
+                        theme::BG_PANEL
+                    };
+                    let row_stroke = if is_selected {
+                        Stroke::new(1.0_f32, theme::ACCENT_LILAC)
+                    } else {
+                        Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+                    };
+
+                    let frame_resp = Frame::new()
+                        .fill(row_fill)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .stroke(row_stroke)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                // Track header controls (fixed width)
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(235.0, 44.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let en_label = if track.enabled { "●" } else { "○" };
+                                        let en_color = if track.enabled {
+                                            theme::METER_SAFE
+                                        } else {
+                                            theme::TEXT_SECONDARY
+                                        };
+                                        if ui
+                                            .button(RichText::new(en_label).color(en_color))
+                                            .on_hover_text("Activ / Inactiv")
+                                            .clicked()
+                                        {
+                                            track.enabled = !track.enabled;
+                                            gain_changed = true;
+                                        }
+
+                                        if ui
+                                            .selectable_label(
+                                                is_selected,
+                                                RichText::new(&track.name)
+                                                    .strong()
+                                                    .color(if track.enabled {
+                                                        theme::TEXT_PRIMARY
+                                                    } else {
+                                                        theme::TEXT_SECONDARY
+                                                    }),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.selected_track = idx;
+                                        }
+
+                                        if ui.toggle_value(&mut track.muted, "M").changed() {
+                                            gain_changed = true;
+                                        }
+                                        if ui.toggle_value(&mut track.solo, "S").changed() {
+                                            gain_changed = true;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut track.gain_db)
+                                                    .range(-48.0..=12.0)
+                                                    .speed(0.2)
+                                                    .suffix(" dB"),
+                                            )
+                                            .changed()
+                                        {
+                                            gain_changed = true;
+                                        }
+                                    },
+                                );
+
+                                // Timeline lane with waveform + playhead
+                                let lane_w = (ui.available_width() - 88.0).max(160.0);
+                                let (rect, lane_resp) = ui.allocate_exact_size(
+                                    Vec2::new(lane_w, 44.0),
+                                    Sense::click(),
+                                );
+                                if lane_resp.clicked() {
+                                    self.selected_track = idx;
+                                }
+                                paint_timeline_lane(
+                                    ui,
+                                    rect,
+                                    track,
+                                    meters.playhead_sec,
+                                    self.timeline_zoom,
+                                    idx == 1 && meters.is_recording,
+                                );
+
+                                // Stereo peak meter
+                                render_stereo_meter(ui, peak_l, peak_r);
+                            });
+                        });
+
+                    if frame_resp.response.clicked() {
+                        self.selected_track = idx;
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+
+        ui.add_space(4.0);
+        if ui.button("+ Add Track").clicked() {
+            let next_id = self.tracks.len() + 1;
+            self.tracks
+                .push(TrackView::new(next_id, format!("Track {next_id}")));
+            self.status_line = format!("Track {next_id} adăugat");
+        }
+
         if gain_changed {
             self.sync_track_gains();
         }
     }
 
-    fn render_vocal_chain(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
-        let mut changed = false;
+    fn render_bottom_rack(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
+        let mut params_changed = false;
+        let track_name = self
+            .tracks
+            .get(self.selected_track)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "Track".to_owned());
 
-        panel_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Vocal Chain")
-                        .strong()
-                        .size(15.0)
-                        .color(theme::TEXT_PRIMARY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Neutral").clicked() {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.bottom_mode, BottomMode::Chain, "Chain");
+            ui.selectable_value(&mut self.bottom_mode, BottomMode::Mixer, "Mixer");
+            ui.separator();
+            ui.label(
+                RichText::new(&track_name)
+                    .strong()
+                    .color(theme::ACCENT_LILAC),
+            );
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("▼ Hide").clicked() {
+                    self.rack_open = false;
+                }
+                if self.bottom_mode == BottomMode::Chain {
+                    if ui.small_button("Neutral").clicked() {
                         self.params = dsp::neutral();
                         self.status_line = "Preset Neutral aplicat".to_owned();
-                        changed = true;
+                        params_changed = true;
                     }
-                    if ui.button("Vocal").clicked() {
+                    if ui.small_button("Vocal").clicked() {
                         self.params = dsp::vocal();
                         self.status_line = "Preset Vocal aplicat".to_owned();
-                        changed = true;
+                        params_changed = true;
                     }
                     let bypass_label = if self.params.bypass {
                         "A/B Bypass: ON"
@@ -412,36 +657,133 @@ impl OxideApp {
                     });
                     if ui.add(bypass_btn).clicked() {
                         self.params.bypass = !self.params.bypass;
-                        changed = true;
+                        params_changed = true;
+                    }
+                }
+            });
+        });
+
+        ui.separator();
+
+        match self.bottom_mode {
+            BottomMode::Chain => {
+                params_changed |= self.render_chain_mode(ui, meters);
+            }
+            BottomMode::Mixer => {
+                self.render_mixer_mode(ui, meters);
+            }
+        }
+
+        if params_changed {
+            self.push_vocal_params();
+        }
+    }
+
+    fn render_chain_mode(&mut self, ui: &mut Ui, meters: MeterSnapshot) -> bool {
+        let mut changed = false;
+
+        // Horizontal reorderable device strip (Ableton-style)
+        let mut swap: Option<(usize, usize)> = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("chain_slots_strip")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (idx, &dev) in self.chain_order.iter().enumerate() {
+                        let selected = self.selected_device == dev;
+                        let frame = Frame::new()
+                            .fill(if selected {
+                                theme::ACCENT_LILAC_DIM.gamma_multiply(0.55)
+                            } else {
+                                theme::BG_WIDGET
+                            })
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if selected {
+                                    theme::ACCENT_LILAC
+                                } else {
+                                    theme::BORDER_SUBTLE
+                                },
+                            ));
+                        frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if dev.is_reorderable() && idx > 0 && ui.small_button("‹").clicked()
+                                {
+                                    swap = Some((idx, idx - 1));
+                                }
+                                if ui
+                                    .selectable_label(
+                                        selected,
+                                        RichText::new(format!("{}. {}", idx + 1, dev.label()))
+                                            .strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected_device = dev;
+                                }
+                                if dev.is_reorderable()
+                                    && idx + 1 < self.chain_order.len()
+                                    && ui.small_button("›").clicked()
+                                {
+                                    swap = Some((idx, idx + 1));
+                                }
+                            });
+                        });
+                    }
+                    ui.separator();
+                    for fixed in [ChainDevice::Sat, ChainDevice::Limiter] {
+                        let selected = self.selected_device == fixed;
+                        if ui
+                            .selectable_label(selected, RichText::new(fixed.label()).strong())
+                            .clicked()
+                        {
+                            self.selected_device = fixed;
+                        }
                     }
                 });
             });
 
-            ui.add_space(6.0);
-            changed |= render_eq_curve(ui, &mut self.params, &mut self.selected_eq_band);
-            ui.add_space(8.0);
+        if let Some((a, b)) = swap {
+            self.chain_order.swap(a, b);
+            self.status_line = format!(
+                "Ordine lanț: {}",
+                self.chain_order
+                    .map(ChainDevice::label)
+                    .join(" → ")
+            );
+        }
 
-            ui.columns(3, |cols| {
-                // Column 1: Gate + HPF + Selected EQ Band
-                cols[0].group(|ui| {
-                    ui.label(RichText::new("Gate & HPF").strong());
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.hpf_hz, 20.0..=250.0)
-                                .logarithmic(true)
-                                .text("HPF (Hz)"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.gate_thresh_db, -80.0..=-10.0)
-                                .text("Gate (dB)"),
-                        )
-                        .changed();
+        ui.add_space(6.0);
 
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("EQ Band").strong());
+        // Focused single-device editor
+        match self.selected_device {
+            ChainDevice::Hpf => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.hpf_hz, 20.0..=250.0)
+                            .logarithmic(true)
+                            .text("High-Pass Cutoff (Hz)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Gate => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.gate_thresh_db, -80.0..=-10.0)
+                            .text("Noise Gate Threshold (dB)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Eq => {
+                ui.columns(2, |cols| {
+                    changed |= render_eq_curve(
+                        &mut cols[0],
+                        &mut self.params,
+                        &mut self.selected_eq_band,
+                    );
+                    cols[1].horizontal(|ui| {
+                        ui.label(RichText::new("Band").strong());
                         for idx in 0..self.params.eq_bands.len() {
                             if ui
                                 .selectable_label(self.selected_eq_band == idx, format!("{}", idx + 1))
@@ -452,113 +794,182 @@ impl OxideApp {
                         }
                     });
                     let band = &mut self.params.eq_bands[self.selected_eq_band];
-                    changed |= ui.checkbox(&mut band.enabled, "Enabled").changed();
-                    changed |= ui
+                    changed |= cols[1].checkbox(&mut band.enabled, "Enabled").changed();
+                    changed |= cols[1]
                         .add(
                             egui::Slider::new(&mut band.freq_hz, 20.0..=20_000.0)
                                 .logarithmic(true)
                                 .text("Freq (Hz)"),
                         )
                         .changed();
-                    changed |= ui
+                    changed |= cols[1]
                         .add(egui::Slider::new(&mut band.gain_db, -18.0..=18.0).text("Gain (dB)"))
                         .changed();
-                    changed |= ui
+                    changed |= cols[1]
                         .add(egui::Slider::new(&mut band.q, 0.3..=12.0).text("Q"))
                         .changed();
                 });
-
-                // Column 2: De-Esser + Compressor
-                cols[1].group(|ui| {
-                    ui.label(RichText::new("De-Esser").strong());
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.deess_freq_hz, 4_000.0..=10_000.0)
-                                .text("Freq (Hz)"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.deess_thresh_db, -40.0..=0.0)
-                                .text("Thresh (dB)"),
-                        )
-                        .changed();
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Compressor").strong());
-                        ui.label(
-                            RichText::new(format!("GR: {:.1} dB", meters.comp_gr_db))
-                                .monospace()
-                                .color(theme::METER_WARN),
-                        );
-                    });
-                    changed |= ui
+            }
+            ChainDevice::DeEsser => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.deess_freq_hz, 4_000.0..=10_000.0)
+                            .text("De-Esser Freq (Hz)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.deess_thresh_db, -40.0..=0.0)
+                            .text("De-Esser Thresh (dB)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Comp => {
+                ui.label(
+                    RichText::new(format!("Gain Reduction: {:.1} dB", meters.comp_gr_db))
+                        .monospace()
+                        .color(theme::METER_WARN),
+                );
+                ui.columns(2, |cols| {
+                    changed |= cols[0]
                         .add(
                             egui::Slider::new(&mut self.params.comp_thresh_db, -48.0..=0.0)
                                 .text("Thresh (dB)"),
                         )
                         .changed();
-                    changed |= ui
+                    changed |= cols[0]
                         .add(
                             egui::Slider::new(&mut self.params.comp_ratio, 1.0..=12.0)
                                 .text("Ratio"),
                         )
                         .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_attack_ms, 1.0..=100.0)
-                                .text("Attack (ms)"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_release_ms, 20.0..=500.0)
-                                .text("Release (ms)"),
-                        )
-                        .changed();
-                    changed |= ui
+                    changed |= cols[0]
                         .add(
                             egui::Slider::new(&mut self.params.comp_makeup_db, -6.0..=18.0)
                                 .text("Makeup (dB)"),
                         )
                         .changed();
-                });
-
-                // Column 3: Saturation + Limiter
-                cols[2].group(|ui| {
-                    ui.label(RichText::new("Saturation").strong());
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.params.sat_drive, 0.0..=1.0).text("Drive"))
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.params.sat_mix, 0.0..=1.0).text("Mix"))
-                        .changed();
-
-                    ui.separator();
-                    ui.label(RichText::new("Limiter").strong());
-                    changed |= ui
+                    changed |= cols[1]
                         .add(
-                            egui::Slider::new(&mut self.params.limiter_ceiling_db, -6.0..=-0.1)
-                                .text("Ceiling (dB)"),
+                            egui::Slider::new(&mut self.params.comp_attack_ms, 1.0..=100.0)
+                                .text("Attack (ms)"),
+                        )
+                        .changed();
+                    changed |= cols[1]
+                        .add(
+                            egui::Slider::new(&mut self.params.comp_release_ms, 20.0..=500.0)
+                                .text("Release (ms)"),
                         )
                         .changed();
                 });
-            });
-        });
+            }
+            ChainDevice::Sat => {
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.params.sat_drive, 0.0..=1.0).text("Drive"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.params.sat_mix, 0.0..=1.0).text("Mix"))
+                    .changed();
+            }
+            ChainDevice::Limiter => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.limiter_ceiling_db, -6.0..=-0.1)
+                            .text("True-Peak Ceiling (dB)"),
+                    )
+                    .changed();
+            }
+        }
 
-        if changed {
-            self.push_vocal_params();
+        changed
+    }
+
+    fn render_mixer_mode(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
+        let mut gain_changed = false;
+        let count = self.tracks.len();
+        egui::ScrollArea::horizontal()
+            .id_salt("mixer_strips_scroll")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for idx in 0..count {
+                        let is_selected = self.selected_track == idx;
+                        let (peak_l, peak_r) = match idx {
+                            0 => (meters.beat_peak_l, meters.beat_peak_r),
+                            1 => (meters.vocal_peak_l, meters.vocal_peak_r),
+                            _ => (0.0, 0.0),
+                        };
+                        let track = &mut self.tracks[idx];
+                        Frame::new()
+                            .fill(if is_selected {
+                                Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
+                            } else {
+                                theme::BG_WIDGET
+                            })
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(8))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if is_selected {
+                                    theme::ACCENT_LILAC
+                                } else {
+                                    theme::BORDER_SUBTLE
+                                },
+                            ))
+                            .show(ui, |ui| {
+                                ui.set_width(96.0);
+                                ui.vertical_centered(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            is_selected,
+                                            RichText::new(format!("Trk {}", track.id)).strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_track = idx;
+                                    }
+                                    ui.add(
+                                        egui::Slider::new(&mut track.gain_db, -48.0..=12.0)
+                                            .vertical()
+                                            .show_value(false),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{:+.1} dB", track.gain_db))
+                                            .small()
+                                            .monospace(),
+                                    );
+                                    render_stereo_meter(ui, peak_l, peak_r);
+                                    ui.horizontal(|ui| {
+                                        if ui.toggle_value(&mut track.muted, "M").changed() {
+                                            gain_changed = true;
+                                        }
+                                        if ui.toggle_value(&mut track.solo, "S").changed() {
+                                            gain_changed = true;
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                });
+            });
+        if gain_changed {
+            self.sync_track_gains();
         }
     }
 
     fn render_ai_panel(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("AI Engineer")
-                .strong()
-                .size(16.0)
-                .color(theme::ACCENT_LILAC),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("AI Engineer")
+                    .strong()
+                    .size(15.0)
+                    .color(theme::ACCENT_LILAC),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("✕").clicked() {
+                    self.ai_drawer_open = false;
+                }
+            });
+        });
         ui.label(
             RichText::new("Analizează vocea și propune parametri DSP editabili.")
                 .small()
@@ -608,9 +1019,10 @@ impl OxideApp {
         } else {
             "Analyze & Mix"
         };
-        let analyze_btn = egui::Button::new(RichText::new(btn_text).strong().color(theme::BG_CANVAS))
-            .fill(theme::ACCENT_LILAC)
-            .min_size(Vec2::new(ui.available_width(), 34.0));
+        let analyze_btn =
+            egui::Button::new(RichText::new(btn_text).strong().color(theme::BG_CANVAS))
+                .fill(theme::ACCENT_LILAC)
+                .min_size(Vec2::new(ui.available_width(), 34.0));
         if ui.add_enabled(!self.ai_busy, analyze_btn).clicked() {
             self.trigger_ai_mix();
         }
@@ -618,18 +1030,8 @@ impl OxideApp {
         ui.add_space(10.0);
         ui.label(RichText::new("Explicație").strong());
         panel_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new(&self.ai_explanation)
-                    .color(theme::TEXT_SECONDARY),
-            );
+            ui.label(RichText::new(&self.ai_explanation).color(theme::TEXT_SECONDARY));
         });
-
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("API key se citește doar din OXIDE_AI_API_KEY.")
-                .small()
-                .color(theme::TEXT_SECONDARY),
-        );
     }
 }
 
@@ -637,6 +1039,34 @@ impl eframe::App for OxideApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_ai_result();
         let meters = self.engine.meters();
+
+        // Append live recording peak to vocal track waveform
+        if meters.is_recording {
+            if let Some(vocal) = self.tracks.get_mut(1) {
+                let peak = meters.vocal_peak_l.max(meters.vocal_peak_r).clamp(0.02, 1.0);
+                vocal.waveform.push(peak);
+                if vocal.waveform.len() > 2048 {
+                    vocal.waveform.remove(0);
+                }
+            }
+        }
+
+        // Handle OS drag & drop WAV files onto selected track
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        for path in dropped {
+            self.load_wav_into_track(self.selected_track, path);
+        }
+
+        // Auto-collapse sidebar under 1024px
+        if ctx.screen_rect().width() < 1024.0 {
+            self.sidebar_open = false;
+        }
 
         egui::TopBottomPanel::top("transport_bar")
             .frame(
@@ -657,46 +1087,96 @@ impl eframe::App for OxideApp {
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(&self.status_line)
-                        .small()
-                        .color(theme::TEXT_SECONDARY),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&self.status_line)
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    if !self.rack_open {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("▲ Show Rack / Mixer").clicked() {
+                                self.rack_open = true;
+                            }
+                        });
+                    }
+                });
             });
 
-        egui::SidePanel::right("ai_engineer_panel")
-            .default_width(300.0)
-            .min_width(260.0)
+        if self.rack_open {
+            egui::TopBottomPanel::bottom("rack_dock")
+                .resizable(true)
+                .default_height(210.0)
+                .min_height(150.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(10))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    self.render_bottom_rack(ui, meters);
+                });
+        }
+
+        if self.sidebar_open {
+            let mut chosen_audio = None;
+            egui::SidePanel::left("file_browser")
+                .resizable(true)
+                .default_width(250.0)
+                .min_width(190.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(10))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    chosen_audio = self.browser.ui(ui);
+                });
+            if let Some(path) = chosen_audio {
+                self.load_wav_into_track(self.selected_track, path);
+            }
+        }
+
+        if self.ai_drawer_open {
+            egui::SidePanel::right("ai_engineer_panel")
+                .default_width(290.0)
+                .min_width(250.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(12))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.render_ai_panel(ui);
+                    });
+                });
+        }
+
+        egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(egui::Margin::same(12))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+                    .fill(theme::BG_CANVAS)
+                    .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.render_ai_panel(ui);
-                });
+                self.render_playlist(ui, meters);
             });
 
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG_CANVAS).inner_margin(egui::Margin::same(12)))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    panel_frame().show(ui, |ui| {
-                        self.visualizer.ui(ui, meters, self.bpm, dt);
-                    });
-                    ui.add_space(10.0);
-                    self.render_tracks(ui, meters);
-                    ui.add_space(10.0);
-                    self.render_vocal_chain(ui, meters);
-                });
-            });
-
-        if meters.is_playing || self.ai_busy || self.visualizer.is_active() {
+        if meters.is_playing || self.ai_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
+    }
+}
+
+fn effective_track_db(track: &TrackView, any_solo: bool) -> f32 {
+    if !track.enabled || track.muted || (any_solo && !track.solo) {
+        -96.0
+    } else {
+        track.gain_db
     }
 }
 
@@ -704,83 +1184,81 @@ fn panel_frame() -> Frame {
     Frame::new()
         .fill(theme::BG_PANEL)
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(12))
+        .inner_margin(egui::Margin::same(10))
         .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_track_row(
-    ui: &mut Ui,
-    name: &str,
-    gain_db: &mut f32,
-    mute: &mut bool,
-    solo: &mut bool,
-    peak_l: f32,
-    peak_r: f32,
-    wave_color: Color32,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(170.0, 44.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(RichText::new(name).strong().color(theme::TEXT_PRIMARY));
-                if ui.toggle_value(mute, "M").changed() {
-                    changed = true;
-                }
-                if ui.toggle_value(solo, "S").changed() {
-                    changed = true;
-                }
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(gain_db)
-                            .range(-48.0..=12.0)
-                            .speed(0.2)
-                            .suffix(" dB"),
-                    )
-                    .changed();
+fn paint_timeline_lane(
+    ui: &Ui,
+    rect: Rect,
+    track: &TrackView,
+    playhead_sec: f32,
+    zoom: f32,
+    is_recording_here: bool,
+) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, theme::BG_GLASS_DEEP);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(
+            1.0_f32,
+            if is_recording_here {
+                theme::METER_HOT
+            } else {
+                theme::BORDER_SUBTLE
             },
-        );
+        ),
+        egui::StrokeKind::Inside,
+    );
 
-        let wave_width = (ui.available_width() - 120.0).max(120.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_width, 40.0), Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, theme::BG_CANVAS);
-        painter.rect_stroke(
-            rect,
-            4.0,
-            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-            egui::StrokeKind::Inside,
-        );
-        let mid_y = rect.center().y;
-        let bars = 48;
-        for i in 0..bars {
-            let t = i as f32 / bars as f32;
-            let amp = ((t * 17.0).sin().abs() * 0.65 + (t * 7.0).cos().abs() * 0.25)
-                * rect.height()
-                * 0.42;
-            let x = rect.left() + t * rect.width();
+    let mid_y = rect.center().y;
+    painter.line_segment(
+        [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE.gamma_multiply(0.5)),
+    );
+
+    // Draw waveform if clip loaded or recording
+    if !track.waveform.is_empty() {
+        let wave_color = if is_recording_here {
+            theme::METER_HOT
+        } else if track.enabled {
+            theme::ACCENT_LILAC
+        } else {
+            theme::TEXT_SECONDARY
+        };
+        let step_px = (3.0 * zoom).clamp(1.5, 10.0);
+        for (i, &amp) in track.waveform.iter().enumerate() {
+            let x = rect.left() + 4.0 + i as f32 * step_px;
+            if x > rect.right() - 2.0 {
+                break;
+            }
+            let h = amp.clamp(0.02, 1.0) * rect.height() * 0.44;
             painter.line_segment(
-                [Pos2::new(x, mid_y - amp), Pos2::new(x, mid_y + amp)],
-                Stroke::new(2.0_f32, wave_color.gamma_multiply(0.75)),
+                [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
+                Stroke::new(1.5_f32, wave_color),
             );
         }
+    }
 
-        render_stereo_meter(ui, peak_l, peak_r);
-    });
-    changed
+    // Playhead vertical line
+    let px_per_sec = 48.0 * zoom;
+    let ph_x = rect.left() + (playhead_sec * px_per_sec) % rect.width().max(1.0);
+    painter.line_segment(
+        [Pos2::new(ph_x, rect.top()), Pos2::new(ph_x, rect.bottom())],
+        Stroke::new(1.5_f32, theme::METER_SAFE),
+    );
 }
 
 fn render_stereo_meter(ui: &mut Ui, peak_l: f32, peak_r: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(104.0, 40.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(76.0, 28.0), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::BG_CANVAS);
 
     for (idx, level) in [peak_l, peak_r].into_iter().enumerate() {
         let clamped = level.clamp(0.0, 1.0);
-        let y = rect.top() + 6.0 + idx as f32 * 16.0;
-        let bar_bg = Rect::from_min_size(Pos2::new(rect.left() + 6.0, y), Vec2::new(92.0, 10.0));
+        let y = rect.top() + 4.0 + idx as f32 * 11.0;
+        let bar_bg = Rect::from_min_size(Pos2::new(rect.left() + 4.0, y), Vec2::new(68.0, 8.0));
         painter.rect_filled(bar_bg, 2.0, theme::BG_WIDGET);
 
         let fill_w = bar_bg.width() * clamped;
@@ -791,7 +1269,7 @@ fn render_stereo_meter(ui: &mut Ui, peak_l: f32, peak_r: f32) {
         } else {
             theme::METER_SAFE
         };
-        let bar_fg = Rect::from_min_size(bar_bg.min, Vec2::new(fill_w, 10.0));
+        let bar_fg = Rect::from_min_size(bar_bg.min, Vec2::new(fill_w, 8.0));
         painter.rect_filled(bar_fg, 2.0, color);
     }
 }
@@ -802,8 +1280,8 @@ fn render_eq_curve(
     selected_band: &mut usize,
 ) -> bool {
     let mut changed = false;
-    let width = ui.available_width().max(320.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 160.0), Sense::click_and_drag());
+    let width = ui.available_width().max(260.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 115.0), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 6.0, theme::BG_CANVAS);
@@ -814,22 +1292,19 @@ fn render_eq_curve(
         egui::StrokeKind::Inside,
     );
 
-    // 0 dB center line
     let mid_y = rect.center().y;
     painter.line_segment(
         [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
         Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
     );
 
-    // HPF vertical guide
     let hpf_x = freq_to_x(params.hpf_hz, rect);
     painter.line_segment(
         [Pos2::new(hpf_x, rect.top()), Pos2::new(hpf_x, rect.bottom())],
         Stroke::new(1.0_f32, theme::METER_WARN.gamma_multiply(0.6)),
     );
 
-    // Composite EQ curve preview
-    let steps = 96;
+    let steps = 80;
     let mut points = Vec::with_capacity(steps);
     for i in 0..steps {
         let frac = i as f32 / (steps - 1) as f32;
@@ -852,7 +1327,6 @@ fn render_eq_curve(
     }
     painter.add(Shape::line(points, Stroke::new(2.0_f32, theme::ACCENT_LILAC)));
 
-    // Interactive band handles
     if let Some(pointer) = response.interact_pointer_pos() {
         if response.clicked() || response.drag_started() {
             let mut best_idx = *selected_band;
@@ -889,13 +1363,39 @@ fn render_eq_curve(
         };
         painter.circle(
             pos,
-            if is_selected { 7.0 } else { 5.5 },
+            if is_selected { 6.5 } else { 5.0 },
             fill,
             Stroke::new(1.5_f32, theme::ACCENT_LILAC),
         );
     }
 
     changed
+}
+
+fn sample_wav_preview(path: &PathBuf) -> Vec<f32> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return vec![0.35; 96];
+    };
+    if bytes.len() <= 44 {
+        return vec![0.35; 96];
+    }
+    let pcm = &bytes[44..];
+    let bars = 128;
+    let chunk = (pcm.len() / 2 / bars).max(1);
+    let mut peaks = Vec::with_capacity(bars);
+    for b in 0..bars {
+        let start = b * chunk * 2;
+        let end = ((b + 1) * chunk * 2).min(pcm.len());
+        let mut max_val = 0.0_f32;
+        let mut i = start;
+        while i + 1 < end {
+            let s = i16::from_le_bytes([pcm[i], pcm[i + 1]]) as f32 / 32768.0;
+            max_val = max_val.max(s.abs());
+            i += 2;
+        }
+        peaks.push(max_val.clamp(0.04, 1.0));
+    }
+    peaks
 }
 
 fn freq_to_x(freq_hz: f32, rect: Rect) -> f32 {

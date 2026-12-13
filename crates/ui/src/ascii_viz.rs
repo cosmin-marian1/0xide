@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Ui, Vec2};
 use shared::MeterSnapshot;
 

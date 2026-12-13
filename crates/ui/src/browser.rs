@@ -1,0 +1,236 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use egui::{RichText, Ui};
+
+use crate::theme;
+
+#[derive(Debug, Clone)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+pub struct FileBrowser {
+    pub working_dir: PathBuf,
+    pub dir_input: String,
+    pub entries: Vec<FileEntry>,
+    pub new_folder_name: String,
+    pub show_new_folder: bool,
+    pub status: Option<String>,
+}
+
+impl Default for FileBrowser {
+    fn default() -> Self {
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut browser = Self {
+            dir_input: dir.display().to_string(),
+            working_dir: dir,
+            entries: Vec::new(),
+            new_folder_name: String::new(),
+            show_new_folder: false,
+            status: None,
+        };
+        browser.refresh();
+        browser
+    }
+}
+
+impl FileBrowser {
+    pub fn refresh(&mut self) {
+        self.entries.clear();
+        let Ok(read_dir) = fs::read_dir(&self.working_dir) else {
+            self.status = Some("Nu pot citi directorul.".to_owned());
+            return;
+        };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(FileEntry {
+                    name,
+                    path,
+                    is_dir: true,
+                });
+            } else if is_audio_file(&path) {
+                files.push(FileEntry {
+                    name,
+                    path,
+                    is_dir: false,
+                });
+            }
+        }
+        dirs.sort_by_key(|a| a.name.to_lowercase());
+        files.sort_by_key(|a| a.name.to_lowercase());
+        self.entries.extend(dirs);
+        self.entries.extend(files);
+        self.status = None;
+    }
+
+    pub fn open_dir(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            self.dir_input = path.display().to_string();
+            self.working_dir = path;
+            self.refresh();
+        } else {
+            self.status = Some("Calea nu este un director valid.".to_owned());
+        }
+    }
+
+    pub fn reveal_in_file_manager(&mut self) {
+        let Ok(canon) = self.working_dir.canonicalize() else {
+            self.status = Some("Director invalid pentru reveal.".to_owned());
+            return;
+        };
+        match Command::new("xdg-open").arg(&canon).spawn() {
+            Ok(_) => self.status = Some("Deschis în file manager.".to_owned()),
+            Err(err) => self.status = Some(format!("xdg-open eșuat: {err}")),
+        }
+    }
+
+    /// Renders the sidebar browser and returns a WAV path if the user clicked an audio file.
+    pub fn ui(&mut self, ui: &mut Ui) -> Option<PathBuf> {
+        let mut selected_audio = None;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Project Files")
+                    .strong()
+                    .color(theme::ACCENT_LILAC),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("Reveal")
+                    .on_hover_text("Deschide în file manager (xdg-open)")
+                    .clicked()
+                {
+                    self.reveal_in_file_manager();
+                }
+                if ui
+                    .small_button("+Dir")
+                    .on_hover_text("Creează folder nou")
+                    .clicked()
+                {
+                    self.show_new_folder = !self.show_new_folder;
+                }
+                if ui
+                    .small_button("↻")
+                    .on_hover_text("Reîncarcă directorul")
+                    .clicked()
+                {
+                    self.refresh();
+                }
+            });
+        });
+
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.dir_input)
+                    .desired_width(ui.available_width() - 48.0)
+                    .hint_text("/cale/director"),
+            );
+            if ui.small_button("Open").clicked()
+                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
+                let target = PathBuf::from(self.dir_input.trim());
+                self.open_dir(target);
+            }
+        });
+
+        if self.show_new_folder {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_folder_name)
+                        .desired_width(ui.available_width() - 56.0)
+                        .hint_text("nume folder"),
+                );
+                if ui.small_button("Create").clicked() {
+                    let name = self.new_folder_name.trim();
+                    if !name.is_empty() && !name.contains('/') && !name.contains("..") {
+                        let new_path = self.working_dir.join(name);
+                        match fs::create_dir(&new_path) {
+                            Ok(()) => {
+                                self.new_folder_name.clear();
+                                self.show_new_folder = false;
+                                self.refresh();
+                            }
+                            Err(err) => {
+                                self.status = Some(format!("Eroare creare folder: {err}"));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Some(parent) = self.working_dir.parent().map(Path::to_path_buf) {
+            if ui
+                .selectable_label(false, RichText::new(".. (sus)").color(theme::TEXT_SECONDARY))
+                .clicked()
+            {
+                self.open_dir(parent);
+            }
+        }
+
+        ui.separator();
+
+        let mut nav_target = None;
+        egui::ScrollArea::vertical()
+            .id_salt("browser_file_tree")
+            .show(ui, |ui| {
+                if self.entries.is_empty() {
+                    ui.label(
+                        RichText::new("Niciun fișier audio (.wav) aici.")
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+                for entry in &self.entries {
+                    let label = if entry.is_dir {
+                        format!("▸ {}/", entry.name)
+                    } else {
+                        format!("♪ {}", entry.name)
+                    };
+                    let color = if entry.is_dir {
+                        theme::TEXT_SECONDARY
+                    } else {
+                        theme::TEXT_PRIMARY
+                    };
+                    if ui
+                        .selectable_label(false, RichText::new(label).color(color))
+                        .clicked()
+                    {
+                        if entry.is_dir {
+                            nav_target = Some(entry.path.clone());
+                        } else {
+                            selected_audio = Some(entry.path.clone());
+                        }
+                    }
+                }
+            });
+
+        if let Some(dir) = nav_target {
+            self.open_dir(dir);
+        }
+
+        if let Some(msg) = &self.status {
+            ui.add_space(4.0);
+            ui.label(RichText::new(msg).small().color(theme::TEXT_SECONDARY));
+        }
+
+        selected_audio
+    }
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "wav" | "flac" | "mp3"))
+}
