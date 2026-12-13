@@ -9,7 +9,7 @@ use std::sync::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use dsp::VocalChain;
+use dsp::{is_valid_order, Device, VocalChain, DEFAULT_ORDER};
 use graph::{mix_frame, Capture, Control, Graph};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{EngineCommand, MeterSnapshot, VocalChainParams};
@@ -26,6 +26,7 @@ pub struct Engine {
     voice: Vec<f32>,
     recording_truncated: bool,
     params: VocalChainParams,
+    chain_order: [Device; 5],
     beat_gain: f32,
     vocal_gain: f32,
     active: Option<Active>,
@@ -55,6 +56,7 @@ impl Engine {
             voice: Vec::new(),
             recording_truncated: false,
             params: VocalChainParams::default(),
+            chain_order: DEFAULT_ORDER,
             beat_gain: 1.0,
             vocal_gain: 1.0,
             active: None,
@@ -106,6 +108,16 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    /// Update the effect order for both playback and offline export.
+    pub fn set_chain_order(&mut self, order: [Device; 5]) -> Result<()> {
+        if !is_valid_order(&order) {
+            return Err("Invalid vocal effect order".into());
+        }
+        self.update(Control::ChainOrder(order))?;
+        self.chain_order = order;
+        Ok(())
     }
 
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
@@ -174,6 +186,7 @@ impl Engine {
         )?;
         let mut chain = VocalChain::new(sample_rate as f32);
         chain.set_params(&self.params);
+        chain.set_order(&self.chain_order);
         for index in 0..len {
             let frame = beat.get(index).copied().unwrap_or_default();
             let voice = self.voice.get(index).copied().unwrap_or_default();
@@ -253,6 +266,7 @@ impl Engine {
         voice[..self.voice.len()].copy_from_slice(&self.voice);
         let mut dsp = VocalChain::new(sample_rate as f32);
         dsp.set_params(&self.params);
+        dsp.set_order(&self.chain_order);
         let graph = Graph {
             beat: beat.map_or_else(Vec::new, |beat| beat.at_rate(sample_rate)),
             voice,

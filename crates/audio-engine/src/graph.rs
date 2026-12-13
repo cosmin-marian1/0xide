@@ -1,4 +1,4 @@
-use dsp::VocalChain;
+use dsp::{Device, VocalChain};
 use rtrb::{Consumer, Producer};
 use shared::{MeterSnapshot, VocalChainParams};
 
@@ -10,6 +10,7 @@ pub(crate) enum Control {
     StartRecord,
     StopRecord,
     Params(VocalChainParams),
+    ChainOrder([Device; 5]),
     BeatGain(f32),
     VocalGain(f32),
 }
@@ -69,6 +70,9 @@ impl Graph {
                 }
                 Control::StopRecord => self.recording = false,
                 Control::Params(params) => self.dsp.set_params(&params),
+                Control::ChainOrder(order) => {
+                    self.dsp.set_order(&order);
+                }
                 Control::BeatGain(gain) => self.beat_gain = gain,
                 Control::VocalGain(gain) => self.vocal_gain = gain,
             }
@@ -212,8 +216,12 @@ mod tests {
         assert!(snapshot.read().beat_peak_l > 0.24);
         assert!(snapshot.read().beat_peak_l < 0.25);
 
-        commands.push(Control::StartRecord).ok().unwrap();
+        let mut order = dsp::DEFAULT_ORDER;
+        order.swap(0, 1);
+        assert!(commands.push(Control::ChainOrder(order)).is_ok());
+        assert!(commands.push(Control::StartRecord).is_ok());
         graph.render(&mut [0.0_f32; 10], 2);
+        assert_eq!(graph.dsp.order(), &order);
         assert!(!snapshot.read().is_recording);
         assert!(matches!(take.pop().unwrap(), Capture::Start));
         for _ in 0..4 {
