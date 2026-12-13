@@ -9,3 +9,12 @@ license = "MIT OR Apache-2.0"
 shared = { path = "../shared" }
 realfft = "3"
 ebur128 = "0.1"
+hound = { version = "3", optional = true }
+
+[features]
+wav-io = ["dep:hound"]
+
+[[bin]]
+name = "dsp-play"
+path = "src/bin/dsp_play.rs"
+required-features = ["wav-io"]
