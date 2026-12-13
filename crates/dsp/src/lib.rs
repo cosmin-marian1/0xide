@@ -9,6 +9,7 @@
 //!   inf/NaN or blow a speaker (defence in depth: `ai-mixer` clamps too);
 //! * one numeric unit test per effect.
 
+mod analyzer;
 mod biquad;
 mod chain;
 mod comp;
@@ -18,6 +19,7 @@ mod gate;
 mod limiter;
 mod sat;
 
+pub use analyzer::Analyzer;
 pub use biquad::Biquad;
 pub use chain::{ChainMeters, VocalChain};
 pub use shared::{EqBand, VocalChainParams};

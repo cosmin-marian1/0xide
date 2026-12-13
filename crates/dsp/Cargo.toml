@@ -7,3 +7,5 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 shared = { path = "../shared" }
+realfft = "3"
+ebur128 = "0.1"

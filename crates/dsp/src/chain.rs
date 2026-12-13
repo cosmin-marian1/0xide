@@ -71,7 +71,7 @@ impl ChannelState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct VocalChain {
     fs: f32,
     channels: [ChannelState; 2],
@@ -100,7 +100,7 @@ impl VocalChain {
             channels: [ChannelState::new(fs), ChannelState::new(fs)],
             sat: Saturator::default(),
             limiter: Limiter::default(),
-            params: params.clone(),
+            params,
         };
         chain.apply_params(&params);
         chain
@@ -118,7 +118,7 @@ impl VocalChain {
             ch.set_sample_rate(fs);
         }
         self.limiter.set_sample_rate(fs);
-        let params = self.params.clone();
+        let params = self.params;
         self.apply_params(&params);
         self.reset();
     }
@@ -326,7 +326,7 @@ mod tests {
             enabled: true,
         };
 
-        let mut flat_params = p.clone();
+        let mut flat_params = p;
         flat_params.eq_bands[3].gain_db = 0.0;
 
         let mut boosted = VocalChain::new(FS);
