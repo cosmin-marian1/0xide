@@ -49,6 +49,43 @@ pub const DEVICES: [Device; 5] = [
 /// The order the chain ships with.
 pub const DEFAULT_ORDER: [Device; 5] = DEVICES;
 
+impl Device {
+    /// Stable id for the engine command / UI state. Never renumber an existing
+    /// variant: it is serialized across the command queue and in project files.
+    pub const fn id(self) -> u8 {
+        match self {
+            Device::Hpf => 0,
+            Device::Gate => 1,
+            Device::Eq => 2,
+            Device::DeEsser => 3,
+            Device::Compressor => 4,
+        }
+    }
+
+    /// Inverse of [`Device::id`]; `None` for ids this build does not know.
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Device::Hpf),
+            1 => Some(Device::Gate),
+            2 => Some(Device::Eq),
+            3 => Some(Device::DeEsser),
+            4 => Some(Device::Compressor),
+            _ => None,
+        }
+    }
+
+    /// Short label for the rack slot.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Device::Hpf => "HPF",
+            Device::Gate => "Gate",
+            Device::Eq => "EQ",
+            Device::DeEsser => "De-esser",
+            Device::Compressor => "Compressor",
+        }
+    }
+}
+
 /// True when `order` is a permutation of [`DEVICES`] (no gaps, no duplicates).
 pub fn is_valid_order(order: &[Device; 5]) -> bool {
     DEVICES.iter().all(|d| order.contains(d))
@@ -450,6 +487,30 @@ mod tests {
         let m = chain.meters();
         assert!(m.comp_gr_db < -6.0, "comp gr = {}", m.comp_gr_db);
         assert!(m.limiter_gr_db >= 0.0);
+    }
+
+    #[test]
+    fn device_ids_round_trip_and_are_unique() {
+        let mut seen = Vec::new();
+        for device in DEVICES {
+            assert_eq!(Device::from_id(device.id()), Some(device));
+            assert!(!seen.contains(&device.id()), "duplicate id for {device:?}");
+            seen.push(device.id());
+            assert!(!device.label().is_empty());
+        }
+        assert_eq!(Device::from_id(5), None);
+    }
+
+    #[test]
+    fn order_is_serializable_to_ids() {
+        let mut chain = VocalChain::new(FS);
+        let mut order = DEFAULT_ORDER;
+        order.reverse();
+        assert!(chain.set_order(&order));
+        let ids: Vec<u8> = chain.order().iter().map(|d| d.id()).collect();
+        assert_eq!(ids, vec![4, 3, 2, 1, 0]);
+        let decoded: Vec<Device> = ids.iter().filter_map(|id| Device::from_id(*id)).collect();
+        assert_eq!(decoded, order.to_vec());
     }
 
     #[test]
