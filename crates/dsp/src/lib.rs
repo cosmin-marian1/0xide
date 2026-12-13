@@ -17,7 +17,7 @@ mod deess;
 mod envelope;
 mod gate;
 mod limiter;
-mod presets;
+pub mod presets;
 mod sat;
 
 pub use analyzer::Analyzer;

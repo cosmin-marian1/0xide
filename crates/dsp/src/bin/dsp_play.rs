@@ -9,7 +9,7 @@
 //! before and after the chain; the output WAV keeps the input sample rate,
 //! channel count and bit depth (16-bit input becomes 24-bit-free float-free).
 
-use dsp::{Analyzer, VocalChain, VocalChainParams};
+use dsp::{presets, Analyzer, VocalChain, VocalChainParams};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use shared::AudioAnalysisReport;
 use std::process::ExitCode;
@@ -99,7 +99,7 @@ fn write_wav(path: &str, spec: WavSpec, data: &[Vec<f32>]) -> Result<(), String>
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
-        eprintln!("usage: dsp-play <in.wav> <out.wav> [--bypass] [--hpf <hz>] [--comp-ratio <r>]");
+        eprintln!("usage: dsp-play <in.wav> <out.wav> [--preset default|neutral|vocal] [--bypass] [--hpf <hz>] [--comp-ratio <r>]");
         return ExitCode::from(2);
     }
     let (input, output) = (&args[0], &args[1]);
@@ -108,6 +108,18 @@ fn main() -> ExitCode {
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
+            "--preset" => {
+                i += 1;
+                params = match args.get(i).map(String::as_str) {
+                    Some("vocal") => presets::vocal(),
+                    Some("neutral") => presets::neutral(),
+                    Some("default") | None => VocalChainParams::default(),
+                    Some(other) => {
+                        eprintln!("unknown preset: {other} (default|neutral|vocal)");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
             "--bypass" => params.bypass = true,
             "--hpf" => {
                 i += 1;
