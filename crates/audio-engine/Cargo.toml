@@ -2,3 +2,11 @@
 name = "audio-engine"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+cpal = "0.15"
+dsp = { path = "../dsp" }
+hound = "3.5"
+rtrb = "0.3"
+shared = { path = "../shared" }
+triple_buffer = "8"

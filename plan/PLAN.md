@@ -135,7 +135,7 @@ Format fiecare: **Fișiere** · **API/contract** · **Acceptare** · **Verificar
 - **Verificare**: `cargo test -p dsp -- analyzer`
 - **Branch**: `t3-analyzer`
 
-### M2 — #4 @gpt — `crates/audio-engine`
+### M2 — #4 @gpt — `crates/audio-engine` [x]
 - **Fișiere**: `crates/audio-engine/**`.
 - **API/contract**:
   ```rust
