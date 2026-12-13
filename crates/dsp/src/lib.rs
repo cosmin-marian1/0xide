@@ -1,0 +1,36 @@
+//! # `dsp` — 0xide stock vocal chain
+//!
+//! Signal path (in order): **HPF → Gate → 6-band EQ → De-esser → Compressor → Saturation → Limiter**.
+//!
+//! Rules honoured here (see `plan/RULES.md` §3):
+//! * no allocation, no locks, no I/O on the audio path — every `process_*` call is
+//!   allocation-free; all state lives in [`VocalChain`] and is sized at construction;
+//! * every parameter setter is clamped internally, so a bad value cannot produce
+//!   inf/NaN or blow a speaker (defence in depth: `ai-mixer` clamps too);
+//! * one numeric unit test per effect.
+
+mod biquad;
+mod chain;
+mod comp;
+mod deess;
+mod envelope;
+mod gate;
+mod limiter;
+mod sat;
+
+pub use biquad::Biquad;
+pub use chain::{ChainMeters, VocalChain};
+pub use shared::{EqBand, VocalChainParams};
+
+/// Sample rate used when the caller passes a non-finite or non-positive value.
+const FALLBACK_SAMPLE_RATE: f32 = 48_000.0;
+
+#[inline]
+pub(crate) fn db_to_lin(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+#[inline]
+pub(crate) fn lin_to_db(lin: f32) -> f32 {
+    20.0 * lin.abs().max(1.0e-9).log10()
+}

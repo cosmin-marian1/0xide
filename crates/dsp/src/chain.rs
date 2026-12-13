@@ -1,0 +1,397 @@
+//! The full stock vocal chain.
+//!
+//! ```text
+//! in ─► HPF ─► Gate ─► EQ (6 × peaking) ─► De-esser ─► Comp ─► Sat ─► Limiter ─► out
+//! ```
+//!
+//! All stages keep per-channel state; the limiter is stereo-linked. Every
+//! `process_*` method is allocation- and lock-free, so the type can live on the
+//! audio thread. Parameter changes go through [`VocalChain::set_params`], which
+//! only does arithmetic (no allocation) and is meant to run on the control path.
+
+use crate::biquad::Biquad;
+use crate::comp::Compressor;
+use crate::deess::DeEsser;
+use crate::gate::Gate;
+use crate::limiter::Limiter;
+use crate::sat::Saturator;
+use crate::FALLBACK_SAMPLE_RATE;
+use shared::VocalChainParams;
+
+/// Fixed number of EQ bands, dictated by the contract (`[EqBand; 6]`).
+pub const EQ_BANDS: usize = 6;
+
+#[derive(Debug, Clone, Copy)]
+struct ChannelState {
+    hpf: Biquad,
+    eq: [Biquad; EQ_BANDS],
+    deess: DeEsser,
+    gate: Gate,
+    comp: Compressor,
+}
+
+impl ChannelState {
+    fn new(fs: f32) -> Self {
+        let mut st = Self {
+            hpf: Biquad::identity(),
+            eq: [Biquad::identity(); EQ_BANDS],
+            deess: DeEsser::default(),
+            gate: Gate::default(),
+            comp: Compressor::default(),
+        };
+        st.set_sample_rate(fs);
+        st
+    }
+
+    fn set_sample_rate(&mut self, fs: f32) {
+        self.deess.set_sample_rate(fs);
+        self.gate.set_sample_rate(fs);
+        self.comp.set_sample_rate(fs);
+    }
+
+    fn reset(&mut self) {
+        self.hpf.reset();
+        for b in self.eq.iter_mut() {
+            b.reset();
+        }
+        self.deess.reset();
+        self.gate.reset();
+        self.comp.reset();
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let mut y = self.hpf.process(x);
+        y = self.gate.process(y);
+        for b in self.eq.iter_mut() {
+            y = b.process(y);
+        }
+        y = self.deess.process(y);
+        self.comp.process(y)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VocalChain {
+    fs: f32,
+    channels: [ChannelState; 2],
+    sat: Saturator,
+    limiter: Limiter,
+    params: VocalChainParams,
+}
+
+impl Default for VocalChain {
+    fn default() -> Self {
+        Self::new(FALLBACK_SAMPLE_RATE)
+    }
+}
+
+impl VocalChain {
+    /// Build a chain at `sample_rate` with neutral (contract default) parameters.
+    pub fn new(sample_rate: f32) -> Self {
+        let fs = if sample_rate.is_finite() && sample_rate >= 8_000.0 {
+            sample_rate
+        } else {
+            FALLBACK_SAMPLE_RATE
+        };
+        let params = VocalChainParams::default();
+        let mut chain = Self {
+            fs,
+            channels: [ChannelState::new(fs), ChannelState::new(fs)],
+            sat: Saturator::default(),
+            limiter: Limiter::default(),
+            params: params.clone(),
+        };
+        chain.apply_params(&params);
+        chain
+    }
+
+    /// Change sample rate. Clears filter/detector state (call while stopped).
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let fs = if sample_rate.is_finite() && sample_rate >= 8_000.0 {
+            sample_rate
+        } else {
+            FALLBACK_SAMPLE_RATE
+        };
+        self.fs = fs;
+        for ch in self.channels.iter_mut() {
+            ch.set_sample_rate(fs);
+        }
+        self.limiter.set_sample_rate(fs);
+        let params = self.params.clone();
+        self.apply_params(&params);
+        self.reset();
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.fs
+    }
+
+    pub fn params(&self) -> &VocalChainParams {
+        &self.params
+    }
+
+    /// Apply (and store) a parameter set. Values are clamped to the contract
+    /// ranges; no allocation happens here.
+    pub fn set_params(&mut self, params: &VocalChainParams) {
+        let clamped = params.clamped();
+        self.apply_params(&clamped);
+        self.params = clamped;
+    }
+
+    fn apply_params(&mut self, p: &VocalChainParams) {
+        let fs = self.fs;
+        for ch in self.channels.iter_mut() {
+            ch.hpf.set_highpass(fs, p.hpf_hz, 0.707);
+            for (band, bq) in p.eq_bands.iter().zip(ch.eq.iter_mut()) {
+                if band.enabled {
+                    bq.set_peaking(fs, band.freq_hz, band.q, band.gain_db);
+                } else {
+                    *bq = Biquad::identity();
+                }
+            }
+            ch.deess.set_freq_hz(p.deess_freq_hz);
+            ch.deess.set_thresh_db(p.deess_thresh_db);
+            ch.gate.set_thresh_db(p.gate_thresh_db);
+            ch.comp.set_thresh_db(p.comp_thresh_db);
+            ch.comp.set_ratio(p.comp_ratio);
+            ch.comp.set_makeup_db(p.comp_makeup_db);
+            ch.comp.set_times(fs, p.comp_attack_ms, p.comp_release_ms);
+        }
+        self.sat.set(p.sat_drive, p.sat_mix);
+        self.limiter.set_ceiling_db(p.limiter_ceiling_db);
+        self.limiter.set_sample_rate(fs);
+    }
+
+    /// Clear every filter/detector (call on transport stop or track change).
+    pub fn reset(&mut self) {
+        for ch in self.channels.iter_mut() {
+            ch.reset();
+        }
+        self.limiter.reset();
+    }
+
+    /// Process one stereo frame.
+    #[inline]
+    pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.params.bypass {
+            return (l, r);
+        }
+        let yl = self.channels[0].process(l);
+        let yr = self.channels[1].process(r);
+        let (wl, wr) = (self.sat.process(yl), self.sat.process(yr));
+        self.limiter.process_frame(wl, wr)
+    }
+
+    /// Process mono samples in place (channel 0 state, stereo-linked limiter).
+    #[inline]
+    pub fn process_mono(&mut self, buf: &mut [f32]) {
+        if self.params.bypass {
+            return;
+        }
+        for s in buf.iter_mut() {
+            let (y, _) = self.process_frame(*s, *s);
+            *s = y;
+        }
+    }
+
+    /// Process two equal-length channel buffers in place.
+    #[inline]
+    pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.params.bypass {
+            return;
+        }
+        let n = left.len().min(right.len());
+        for i in 0..n {
+            let (l, r) = self.process_frame(left[i], right[i]);
+            left[i] = l;
+            right[i] = r;
+        }
+    }
+
+    /// Snapshot of the meters the UI needs, in one call (no locking).
+    pub fn meters(&self) -> ChainMeters {
+        ChainMeters {
+            comp_gr_db: self.channels[0].comp.gain_reduction_db(),
+            deess_gr_db: self.channels[0].deess.reduction_db(),
+            limiter_gr_db: self.limiter.reduction_db(),
+        }
+    }
+}
+
+/// Meter values exposed to the UI (`MeterSnapshot` in the contract keeps the
+/// engine-side peak meters; these are the DSP-internal reductions).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ChainMeters {
+    pub comp_gr_db: f32,
+    pub deess_gr_db: f32,
+    pub limiter_gr_db: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db_to_lin;
+    use shared::EqBand;
+    use std::f32::consts::PI;
+
+    const FS: f32 = 48_000.0;
+
+    fn run_chain(chain: &mut VocalChain, amp: f32, freq: f32, ms: f32) -> f32 {
+        let n = (FS * ms / 1_000.0) as usize;
+        let mut peak = 0.0f32;
+        let mut buf = vec![0.0f32; 64];
+        let mut i = 0;
+        while i < n {
+            let len = buf.len().min(n - i);
+            for s in buf[..len].iter_mut() {
+                *s = amp * (2.0 * PI * freq * i as f32 / FS).sin();
+                i += 1;
+            }
+            chain.process_mono(&mut buf[..len]);
+            for v in &buf[..len] {
+                assert!(v.is_finite(), "non-finite output");
+                peak = peak.max(v.abs());
+            }
+        }
+        peak
+    }
+
+    #[test]
+    fn bypass_is_transparent() {
+        let mut chain = VocalChain::new(FS);
+        let p = VocalChainParams {
+            bypass: true,
+            ..VocalChainParams::default()
+        };
+        chain.set_params(&p);
+        let mut buf = vec![0.0f32; 128];
+        for (i, s) in buf.iter_mut().enumerate() {
+            *s = 0.5 * (2.0 * PI * 1_000.0 * i as f32 / FS).sin();
+        }
+        let original = buf.clone();
+        chain.process_mono(&mut buf);
+        assert_eq!(buf, original);
+    }
+
+    #[test]
+    fn default_chain_is_stable_and_limited() {
+        let mut chain = VocalChain::new(FS);
+        let peak = run_chain(&mut chain, db_to_lin(6.0), 220.0, 500.0);
+        assert!(peak <= db_to_lin(-1.0) + 1.0e-6, "peak = {peak}");
+        assert!(peak > 0.1, "chain killed the signal, peak = {peak}");
+    }
+
+    #[test]
+    fn hpf_removes_rumble_below_cutoff() {
+        let mut chain = VocalChain::new(FS);
+        let p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            sat_mix: 0.0,
+            comp_thresh_db: 0.0,
+            limiter_ceiling_db: -0.1,
+            hpf_hz: 120.0,
+            ..VocalChainParams::default()
+        };
+        chain.set_params(&p);
+        let low = run_chain(&mut chain, db_to_lin(-20.0), 30.0, 300.0);
+        chain.reset();
+        let mid = run_chain(&mut chain, db_to_lin(-20.0), 1_000.0, 300.0);
+        assert!(low < mid * 0.1, "30 Hz = {low}, 1 kHz = {mid}");
+    }
+
+    #[test]
+    fn eq_boost_is_audible_at_band_center() {
+        let mut p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            sat_mix: 0.0,
+            comp_thresh_db: 0.0,
+            deess_thresh_db: 0.0,
+            limiter_ceiling_db: -0.1,
+            hpf_hz: 20.0,
+            ..VocalChainParams::default()
+        };
+        for (i, b) in p.eq_bands.iter_mut().enumerate() {
+            *b = EqBand {
+                freq_hz: 100.0 * (i as f32 + 1.0) * 4.0,
+                gain_db: 0.0,
+                q: 1.0,
+                enabled: true,
+            };
+        }
+        p.eq_bands[3] = EqBand {
+            freq_hz: 1_000.0,
+            gain_db: 12.0,
+            q: 1.4,
+            enabled: true,
+        };
+
+        let mut flat_params = p.clone();
+        flat_params.eq_bands[3].gain_db = 0.0;
+
+        let mut boosted = VocalChain::new(FS);
+        boosted.set_params(&p);
+        let mut flat = VocalChain::new(FS);
+        flat.set_params(&flat_params);
+
+        let b = run_chain(&mut boosted, db_to_lin(-30.0), 1_000.0, 300.0);
+        let f = run_chain(&mut flat, db_to_lin(-30.0), 1_000.0, 300.0);
+        let ratio_db = 20.0 * (b / f).log10();
+        assert!(ratio_db > 8.0, "boost at 1 kHz = {ratio_db} dB");
+    }
+
+    #[test]
+    fn stereo_path_matches_mono_for_identical_channels() {
+        let mut stereo = VocalChain::new(FS);
+        let mut mono = VocalChain::new(FS);
+        let n = 4_800;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        for i in 0..n {
+            let x = 0.3 * (2.0 * PI * 440.0 * i as f32 / FS).sin();
+            l[i] = x;
+            r[i] = x;
+        }
+        let mut m = l.clone();
+        stereo.process_stereo(&mut l, &mut r);
+        mono.process_mono(&mut m);
+        for i in 0..n {
+            assert!(
+                (l[i] - m[i]).abs() < 1.0e-6,
+                "frame {i}: {} vs {}",
+                l[i],
+                m[i]
+            );
+            assert!(
+                (r[i] - m[i]).abs() < 1.0e-6,
+                "frame {i}: {} vs {}",
+                r[i],
+                m[i]
+            );
+        }
+    }
+
+    #[test]
+    fn meters_track_gain_reduction() {
+        let mut chain = VocalChain::new(FS);
+        let p = VocalChainParams {
+            comp_thresh_db: -40.0,
+            comp_ratio: 8.0,
+            comp_makeup_db: 0.0,
+            ..VocalChainParams::default()
+        };
+        chain.set_params(&p);
+        run_chain(&mut chain, db_to_lin(-6.0), 220.0, 300.0);
+        let m = chain.meters();
+        assert!(m.comp_gr_db < -6.0, "comp gr = {}", m.comp_gr_db);
+        assert!(m.limiter_gr_db >= 0.0);
+    }
+
+    #[test]
+    fn bad_sample_rate_falls_back() {
+        for fs in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let chain = VocalChain::new(fs);
+            assert_eq!(chain.sample_rate(), 48_000.0);
+        }
+    }
+}
