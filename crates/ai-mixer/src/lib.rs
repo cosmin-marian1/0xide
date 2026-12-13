@@ -289,7 +289,7 @@ impl AiMixer {
 
     pub fn fallback(analysis: &AudioAnalysisReport) -> VocalChainParams {
         let mut params = VocalChainParams {
-            hpf_hz: if analysis.band_sub_db > -24.0 {
+            hpf_hz: if analysis.band_sub_db > -27.0 {
                 100.0
             } else {
                 80.0
@@ -300,7 +300,7 @@ impl AiMixer {
                 -55.0
             },
             deess_freq_hz: 6500.0,
-            deess_thresh_db: if analysis.band_sibilance_db > -20.0 {
+            deess_thresh_db: if analysis.band_sibilance_db > -23.0 {
                 -20.0
             } else {
                 -12.0
@@ -329,9 +329,9 @@ impl AiMixer {
         };
 
         // Band 0: 250 Hz (mud)
-        params.eq_bands[0].gain_db = if analysis.band_mud_db > -18.0 {
+        params.eq_bands[0].gain_db = if analysis.band_mud_db > -21.0 {
             -3.5
-        } else if analysis.band_mud_db > -24.0 {
+        } else if analysis.band_mud_db > -27.0 {
             -1.5
         } else {
             0.0
@@ -339,9 +339,9 @@ impl AiMixer {
         params.eq_bands[0].q = 1.4;
 
         // Band 1: 500 Hz (boxy)
-        params.eq_bands[1].gain_db = if analysis.band_boxy_db > -18.0 {
+        params.eq_bands[1].gain_db = if analysis.band_boxy_db > -21.0 {
             -2.5
-        } else if analysis.band_boxy_db > -24.0 {
+        } else if analysis.band_boxy_db > -27.0 {
             -1.0
         } else {
             0.0
@@ -353,9 +353,9 @@ impl AiMixer {
         params.eq_bands[2].q = 1.0;
 
         // Band 3: 2.5 kHz (presence)
-        params.eq_bands[3].gain_db = if analysis.band_presence_db < -26.0 {
+        params.eq_bands[3].gain_db = if analysis.band_presence_db < -29.0 {
             2.5
-        } else if analysis.band_presence_db < -20.0 {
+        } else if analysis.band_presence_db < -23.0 {
             1.5
         } else {
             0.0
@@ -363,7 +363,7 @@ impl AiMixer {
         params.eq_bands[3].q = 1.2;
 
         // Band 4: 5 kHz (sibilance control)
-        params.eq_bands[4].gain_db = if analysis.band_sibilance_db > -20.0 {
+        params.eq_bands[4].gain_db = if analysis.band_sibilance_db > -23.0 {
             -2.0
         } else {
             0.5
@@ -371,9 +371,9 @@ impl AiMixer {
         params.eq_bands[4].q = 1.8;
 
         // Band 5: 10 kHz (air)
-        params.eq_bands[5].gain_db = if analysis.band_air_db < -28.0 {
+        params.eq_bands[5].gain_db = if analysis.band_air_db < -31.0 {
             2.0
-        } else if analysis.band_air_db < -22.0 {
+        } else if analysis.band_air_db < -25.0 {
             1.0
         } else {
             0.0
@@ -445,10 +445,12 @@ mod tests {
 
     #[test]
     fn parse_valid_json_and_clamps_out_of_range_values() {
-        let mut raw_params = VocalChainParams::default();
-        raw_params.hpf_hz = 999.0;
+        let mut raw_params = VocalChainParams {
+            hpf_hz: 999.0,
+            limiter_ceiling_db: 3.0,
+            ..VocalChainParams::default()
+        };
         raw_params.eq_bands[0].gain_db = 42.0;
-        raw_params.limiter_ceiling_db = 3.0;
 
         let payload = AiEngineerResponse {
             suggested_params: raw_params,
@@ -480,12 +482,14 @@ mod tests {
 
     #[test]
     fn sanitize_params_handles_extremes_nan_and_infinity() {
-        let mut params = VocalChainParams::default();
-        params.hpf_hz = f32::NAN;
-        params.gate_thresh_db = f32::NEG_INFINITY;
-        params.comp_ratio = f32::INFINITY;
-        params.sat_drive = 5.0;
-        params.limiter_ceiling_db = 0.0;
+        let mut params = VocalChainParams {
+            hpf_hz: f32::NAN,
+            gate_thresh_db: f32::NEG_INFINITY,
+            comp_ratio: f32::INFINITY,
+            sat_drive: 5.0,
+            limiter_ceiling_db: 0.0,
+            ..VocalChainParams::default()
+        };
         params.eq_bands[0].freq_hz = 5.0;
         params.eq_bands[0].gain_db = -99.0;
         params.eq_bands[0].q = f32::NAN;
