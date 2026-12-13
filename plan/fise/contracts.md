@@ -56,3 +56,27 @@ pub struct AudioAnalysisReport {
 ## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
 - `MeterSnapshot` (Copy, trimis prin `triple_buffer`): `vocal_peak_l`, `vocal_peak_r`, `beat_peak_l`, `beat_peak_r`, `comp_gr_db`, `playhead_sec`, `is_playing`, `is_recording`.
+
+## 4. Contract AI Engineer (`ai-mixer` ↔ UI)
+
+```rust
+pub struct AiEngineerRequest {
+    pub provider: Provider,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub user_prompt: String,
+    pub current_params: VocalChainParams,
+    pub analysis: AudioAnalysisReport,
+}
+
+pub struct AiEngineerResponse {
+    pub suggested_params: VocalChainParams,
+    pub explanation: String,
+}
+
+pub enum Provider {
+    Ollama,
+    OpenAiCompatible,
+}
+```

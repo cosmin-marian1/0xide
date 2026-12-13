@@ -82,8 +82,9 @@ shared (serde)                    ← fără dependențe interne
 
 Format fiecare: **Fișiere** · **API/contract** · **Acceptare** · **Verificare** · **Branch**.
 
-### M0 — #1 @gpt — Workspace + `crates/shared`
-- **Fișiere**: `Cargo.toml` (workspace), `.gitignore`, `crates/shared/Cargo.toml`, `crates/shared/src/{lib.rs, params.rs, analysis.rs, engine.rs, ai.rs}`, actualizare `plan/fise/contracts.md`.
+### M0 — #1 @gpt — Workspace + `crates/shared` [x]
+- **Fișiere**: `Cargo.toml` (workspace), `.gitignore`, `crates/shared/Cargo.toml`, `crates/shared/src/{lib.rs, params.rs, analysis.rs, engine.rs, ai.rs}`, schelete goale (`Cargo.toml` + `src/lib.rs` / `src/main.rs`) pentru `crates/{dsp,audio-engine,ai-mixer,ui}`, actualizare `plan/fise/contracts.md`.
+- **Notă anti-conflict**: toate cele 5 crate-uri sunt declarate din start în root `Cargo.toml`, ca niciun alt agent să nu mai atingă `Cargo.toml` din root.
 - **API/contract** (din `contracts.md`, + completare):
   - `params.rs`: `EqBand`, `VocalChainParams` (exact ca în contracts.md) + `VocalChainParams::default()` (preset neutru: gate -60 dB, EQ flat, comp 2:1 / -18 dB, sat drive 0, limiter -1 dB) + `VocalChainParams::clamped()`.
   - `analysis.rs`: `AudioAnalysisReport` (toate câmpurile + benzi spectrale).
