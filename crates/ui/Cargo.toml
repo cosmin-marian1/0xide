@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+dsp = { path = "../dsp" }
+audio-engine = { path = "../audio-engine" }
 ai-mixer = { path = "../ai-mixer" }
 eframe = "0.31"
 egui = "0.31"

@@ -8,16 +8,17 @@ use egui::{
     Vec2,
 };
 use shared::{
-    AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, EngineCommand, MeterSnapshot,
-    Provider, VocalChainParams,
+    AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider,
+    VocalChainParams,
 };
 
 use crate::ascii_viz::AsciiVisualizer;
 use crate::theme;
 
 pub trait EngineBridge {
-    fn send(&mut self, cmd: EngineCommand);
-    fn meters(&self) -> MeterSnapshot;
+    fn send(&mut self, cmd: EngineCommand) -> Result<(), String>;
+    fn meters(&mut self) -> MeterSnapshot;
+    fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String>;
 }
 
 #[derive(Default)]
@@ -30,7 +31,7 @@ pub struct MockEngineBridge {
 }
 
 impl EngineBridge for MockEngineBridge {
-    fn send(&mut self, cmd: EngineCommand) {
+    fn send(&mut self, cmd: EngineCommand) -> Result<(), String> {
         match cmd {
             EngineCommand::Play => self.is_playing = true,
             EngineCommand::Stop => {
@@ -49,9 +50,10 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::UpdateVocalParams(_)
             | EngineCommand::ExportWav(_) => {}
         }
+        Ok(())
     }
 
-    fn meters(&self) -> MeterSnapshot {
+    fn meters(&mut self) -> MeterSnapshot {
         let base = if self.is_playing { 0.45 } else { 0.0 };
         let beat_scale = db_to_lin(self.beat_gain_db).min(1.0);
         let vocal_scale = db_to_lin(self.vocal_gain_db).min(1.0);
@@ -65,6 +67,19 @@ impl EngineBridge for MockEngineBridge {
             is_playing: self.is_playing,
             is_recording: self.is_recording,
         }
+    }
+
+    fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String> {
+        let sr = 48_000u32;
+        let len = sr as usize;
+        let mut buf = Vec::with_capacity(len);
+        for i in 0..len {
+            let t = i as f32 / sr as f32;
+            let s = 0.2 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.08 * (std::f32::consts::TAU * 3_000.0 * t).sin();
+            buf.push(s);
+        }
+        Ok((sr, buf))
     }
 }
 
@@ -119,10 +134,22 @@ impl OxideApp {
         }
     }
 
+    fn send_engine(&mut self, cmd: EngineCommand, ok_status: Option<String>) {
+        match self.engine.send(cmd) {
+            Ok(()) => {
+                if let Some(msg) = ok_status {
+                    self.status_line = msg;
+                }
+            }
+            Err(err) => {
+                self.status_line = format!("Eroare engine: {err}");
+            }
+        }
+    }
+
     fn push_vocal_params(&mut self) {
         AiMixer::sanitize_params(&mut self.params);
-        self.engine
-            .send(EngineCommand::UpdateVocalParams(self.params));
+        self.send_engine(EngineCommand::UpdateVocalParams(self.params), None);
     }
 
     fn effective_gain(&self, gain_db: f32, muted: bool, soloed: bool, other_soloed: bool) -> f32 {
@@ -142,37 +169,63 @@ impl OxideApp {
             self.vocal_solo,
             self.beat_solo,
         );
-        self.engine.send(EngineCommand::SetBeatGainDb(beat_db));
-        self.engine.send(EngineCommand::SetVocalGainDb(vocal_db));
+        self.send_engine(EngineCommand::SetBeatGainDb(beat_db), None);
+        self.send_engine(EngineCommand::SetVocalGainDb(vocal_db), None);
     }
 
     fn trigger_ai_mix(&mut self) {
         if self.ai_busy {
             return;
         }
-        let analysis = placeholder_analysis();
-        let req = AiEngineerRequest {
-            provider: self.provider,
-            base_url: if self.base_url.trim().is_empty() {
-                None
-            } else {
-                Some(self.base_url.trim().to_owned())
-            },
-            api_key: None,
-            model: self.model.trim().to_owned(),
-            user_prompt: self.ai_prompt.trim().to_owned(),
-            current_params: self.params,
-            analysis,
+        let (sample_rate, samples) = match self.engine.analysis_input() {
+            Ok(data) if !data.1.is_empty() => data,
+            Ok(_) => {
+                let msg = "Nu există audio vocal înregistrat pentru analiză.".to_owned();
+                self.ai_explanation = msg.clone();
+                self.status_line = msg;
+                return;
+            }
+            Err(err) => {
+                self.ai_explanation = format!("Eroare analiză: {err}");
+                self.status_line = format!("Eroare analiză: {err}");
+                return;
+            }
         };
+
+        let provider = self.provider;
+        let base_url = if self.base_url.trim().is_empty() {
+            None
+        } else {
+            Some(self.base_url.trim().to_owned())
+        };
+        let model = self.model.trim().to_owned();
+        let user_prompt = self.ai_prompt.trim().to_owned();
+        let current_params = self.params;
 
         let (tx, rx) = mpsc::channel();
         self.ai_busy = true;
-        self.status_line = "AI Engineer analizează...".to_owned();
+        self.status_line = "AI Engineer analizează vocea...".to_owned();
         self.ai_rx = Some(rx);
 
         thread::spawn(move || {
+            let analysis = dsp::Analyzer::new(sample_rate).analyze(&samples);
+            let req = AiEngineerRequest {
+                provider,
+                base_url,
+                api_key: None,
+                model,
+                user_prompt,
+                current_params,
+                analysis: analysis.clone(),
+            };
             let mixer = AiMixer::new(AiConfig::from_env());
-            let result = mixer.suggest(&req);
+            let result = match mixer.suggest(&req) {
+                Ok(resp) => Ok(resp),
+                Err(err) => Ok(AiEngineerResponse {
+                    suggested_params: AiMixer::fallback(&analysis),
+                    explanation: format!("Fallback offline aplicat pe analiza reală ({err})."),
+                }),
+            };
             let _ = tx.send(result);
         });
     }
@@ -192,12 +245,8 @@ impl OxideApp {
                     self.status_line = "Parametrii AI au fost aplicați".to_owned();
                 }
                 Err(err) => {
-                    let fallback = AiMixer::fallback(&placeholder_analysis());
-                    self.params = fallback;
-                    self.push_vocal_params();
-                    self.ai_explanation =
-                        format!("Fallback offline aplicat ({err}).");
-                    self.status_line = "Fallback offline aplicat".to_owned();
+                    self.ai_explanation = format!("Eroare AI: {err}");
+                    self.status_line = format!("Eroare AI: {err}");
                 }
             }
         }
@@ -220,13 +269,11 @@ impl OxideApp {
                     theme::BG_WIDGET
                 });
             if ui.add(play_btn).clicked() {
-                self.engine.send(EngineCommand::Play);
-                self.status_line = "Redare pornită".to_owned();
+                self.send_engine(EngineCommand::Play, Some("Redare pornită".to_owned()));
             }
 
             if ui.button("Stop").clicked() {
-                self.engine.send(EngineCommand::Stop);
-                self.status_line = "Oprit".to_owned();
+                self.send_engine(EngineCommand::Stop, Some("Oprit".to_owned()));
             }
 
             let rec_btn = egui::Button::new(if meters.is_recording {
@@ -241,11 +288,15 @@ impl OxideApp {
             });
             if ui.add(rec_btn).clicked() {
                 if meters.is_recording {
-                    self.engine.send(EngineCommand::StopRecord);
-                    self.status_line = "Înregistrare oprită".to_owned();
+                    self.send_engine(
+                        EngineCommand::StopRecord,
+                        Some("Înregistrare oprită".to_owned()),
+                    );
                 } else {
-                    self.engine.send(EngineCommand::StartRecord);
-                    self.status_line = "Înregistrare activă".to_owned();
+                    self.send_engine(
+                        EngineCommand::StartRecord,
+                        Some("Înregistrare activă".to_owned()),
+                    );
                 }
             }
 
@@ -270,8 +321,8 @@ impl OxideApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Export WAV").clicked() {
                     let path = PathBuf::from(self.export_path.trim());
-                    self.engine.send(EngineCommand::ExportWav(path));
-                    self.status_line = format!("Export WAV -> {}", self.export_path);
+                    let msg = format!("Export WAV -> {}", self.export_path);
+                    self.send_engine(EngineCommand::ExportWav(path), Some(msg));
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.export_path)
@@ -280,8 +331,8 @@ impl OxideApp {
                 );
                 if ui.button("Load Beat").clicked() {
                     let path = PathBuf::from(self.beat_path.trim());
-                    self.engine.send(EngineCommand::LoadBeat(path));
-                    self.status_line = format!("Beat încărcat: {}", self.beat_path);
+                    let msg = format!("Beat încărcat: {}", self.beat_path);
+                    self.send_engine(EngineCommand::LoadBeat(path), Some(msg));
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.beat_path)
@@ -864,23 +915,5 @@ fn db_to_lin(db: f32) -> f32 {
         0.0
     } else {
         10.0_f32.powf(db / 20.0)
-    }
-}
-
-fn placeholder_analysis() -> AudioAnalysisReport {
-    AudioAnalysisReport {
-        sample_rate: 48_000,
-        duration_sec: 10.0,
-        integrated_lufs: -19.5,
-        true_peak_db: -3.5,
-        rms_db: -20.0,
-        crest_factor_db: 13.0,
-        noise_floor_db: -56.0,
-        band_sub_db: -25.0,
-        band_mud_db: -18.5,
-        band_boxy_db: -19.0,
-        band_presence_db: -25.0,
-        band_sibilance_db: -21.0,
-        band_air_db: -29.0,
     }
 }

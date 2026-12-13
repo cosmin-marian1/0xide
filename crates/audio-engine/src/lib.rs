@@ -113,6 +113,18 @@ impl Engine {
             .map_or_else(empty_snapshot, |active| *active.meters.read())
     }
 
+    pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
+        self.drain_recording();
+        if self.voice.is_empty() {
+            return Err("Record a vocal take before analyzing".into());
+        }
+        let sample_rate = self
+            .active
+            .as_ref()
+            .map_or(OFFLINE_RATE, |active| active.sample_rate);
+        Ok((sample_rate, self.voice.clone()))
+    }
+
     pub fn load_beat(&mut self, path: &Path) -> Result<()> {
         let beat = Beat::read(path)?;
         if self.active.is_some() {
@@ -360,7 +372,10 @@ fn gain_from_db(db: f32) -> Result<f32> {
     if !db.is_finite() {
         return Err("Gain must be finite".into());
     }
-    Ok(10.0_f32.powf(db.clamp(-80.0, 24.0) / 20.0))
+    if db <= -90.0 {
+        return Ok(0.0);
+    }
+    Ok(10.0_f32.powf(db.min(24.0) / 20.0))
 }
 
 fn empty_snapshot() -> MeterSnapshot {

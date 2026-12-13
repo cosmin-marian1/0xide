@@ -4,6 +4,27 @@ mod theme;
 
 pub use app::{EngineBridge, MockEngineBridge, OxideApp};
 
+use audio_engine::Engine;
+use shared::{EngineCommand, MeterSnapshot};
+
+struct AudioEngineBridge(Engine);
+
+impl EngineBridge for AudioEngineBridge {
+    fn send(&mut self, command: EngineCommand) -> Result<(), String> {
+        self.0
+            .send_command(command)
+            .map_err(|error| error.to_string())
+    }
+
+    fn meters(&mut self) -> MeterSnapshot {
+        self.0.meter_snapshot()
+    }
+
+    fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String> {
+        self.0.analysis_input().map_err(|error| error.to_string())
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -18,9 +39,9 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(OxideApp::new(Box::new(
-                MockEngineBridge::default(),
-            ))))
+            Ok(Box::new(OxideApp::new(Box::new(AudioEngineBridge(
+                Engine::new(),
+            )))))
         }),
     )
 }
