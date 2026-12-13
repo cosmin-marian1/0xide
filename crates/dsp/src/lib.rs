@@ -22,7 +22,7 @@ mod sat;
 
 pub use analyzer::Analyzer;
 pub use biquad::Biquad;
-pub use chain::{ChainMeters, VocalChain};
+pub use chain::{is_valid_order, ChainMeters, Device, VocalChain, DEFAULT_ORDER, DEVICES};
 pub use presets::{neutral, vocal};
 pub use shared::{EqBand, VocalChainParams};
 

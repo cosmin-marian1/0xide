@@ -1,8 +1,14 @@
 //! The full stock vocal chain.
 //!
 //! ```text
-//! in ─► HPF ─► Gate ─► EQ (6 × peaking) ─► De-esser ─► Comp ─► Sat ─► Limiter ─► out
+//! in ─► [ HPF ─► Gate ─► EQ (6 × peaking) ─► De-esser ─► Comp ]* ─► Sat ─► Limiter ─► out
+//!       * order is user-defined via [`VocalChain::set_order`]
 //! ```
+//!
+//! The five middle devices are reorderable (the rack in the UI drags them
+//! around); saturation and the stereo-linked limiter stay as fixed output
+//! stages. Reordering keeps each device's state, so a compressor that was
+//! already working does not restart from zero.
 //!
 //! All stages keep per-channel state; the limiter is stereo-linked. Every
 //! `process_*` method is allocation- and lock-free, so the type can live on the
@@ -20,6 +26,33 @@ use shared::VocalChainParams;
 
 /// Fixed number of EQ bands, dictated by the contract (`[EqBand; 6]`).
 pub const EQ_BANDS: usize = 6;
+
+/// A reorderable device of the per-channel chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Hpf,
+    Gate,
+    Eq,
+    DeEsser,
+    Compressor,
+}
+
+/// Every reorderable device, in the default order.
+pub const DEVICES: [Device; 5] = [
+    Device::Hpf,
+    Device::Gate,
+    Device::Eq,
+    Device::DeEsser,
+    Device::Compressor,
+];
+
+/// The order the chain ships with.
+pub const DEFAULT_ORDER: [Device; 5] = DEVICES;
+
+/// True when `order` is a permutation of [`DEVICES`] (no gaps, no duplicates).
+pub fn is_valid_order(order: &[Device; 5]) -> bool {
+    DEVICES.iter().all(|d| order.contains(d))
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ChannelState {
@@ -60,14 +93,24 @@ impl ChannelState {
     }
 
     #[inline]
-    fn process(&mut self, x: f32) -> f32 {
-        let mut y = self.hpf.process(x);
-        y = self.gate.process(y);
-        for b in self.eq.iter_mut() {
-            y = b.process(y);
+    fn process(&mut self, x: f32, order: &[Device; 5]) -> f32 {
+        let mut y = x;
+        for device in order.iter() {
+            y = match device {
+                Device::Hpf => self.hpf.process(y),
+                Device::Gate => self.gate.process(y),
+                Device::Eq => {
+                    let mut v = y;
+                    for band in self.eq.iter_mut() {
+                        v = band.process(v);
+                    }
+                    v
+                }
+                Device::DeEsser => self.deess.process(y),
+                Device::Compressor => self.comp.process(y),
+            };
         }
-        y = self.deess.process(y);
-        self.comp.process(y)
+        y
     }
 }
 
@@ -78,6 +121,7 @@ pub struct VocalChain {
     sat: Saturator,
     limiter: Limiter,
     params: VocalChainParams,
+    order: [Device; 5],
 }
 
 impl Default for VocalChain {
@@ -101,6 +145,7 @@ impl VocalChain {
             sat: Saturator::default(),
             limiter: Limiter::default(),
             params,
+            order: DEFAULT_ORDER,
         };
         chain.apply_params(&params);
         chain
@@ -129,6 +174,25 @@ impl VocalChain {
 
     pub fn params(&self) -> &VocalChainParams {
         &self.params
+    }
+
+    /// Current device order.
+    pub fn order(&self) -> &[Device; 5] {
+        &self.order
+    }
+
+    /// Reorder the five middle devices. Returns `false` (and keeps the current
+    /// order) when `order` is not a permutation of [`DEVICES`].
+    ///
+    /// Device state is preserved: a compressor moved from last to first keeps
+    /// its envelope instead of restarting. Call it from the control path; the
+    /// audio thread only sees the new order at the next `process_*` call.
+    pub fn set_order(&mut self, order: &[Device; 5]) -> bool {
+        if !is_valid_order(order) {
+            return false;
+        }
+        self.order = *order;
+        true
     }
 
     /// Apply (and store) a parameter set. Values are clamped to the contract
@@ -178,8 +242,8 @@ impl VocalChain {
             return (l, r);
         }
         let (l, r) = (finite_or_zero(l), finite_or_zero(r));
-        let yl = self.channels[0].process(l);
-        let yr = self.channels[1].process(r);
+        let yl = self.channels[0].process(l, &self.order);
+        let yr = self.channels[1].process(r, &self.order);
         let (wl, wr) = (self.sat.process(yl), self.sat.process(yr));
         self.limiter.process_frame(wl, wr)
     }
@@ -386,6 +450,87 @@ mod tests {
         let m = chain.meters();
         assert!(m.comp_gr_db < -6.0, "comp gr = {}", m.comp_gr_db);
         assert!(m.limiter_gr_db >= 0.0);
+    }
+
+    #[test]
+    fn invalid_order_is_rejected() {
+        let mut chain = VocalChain::new(FS);
+        let dup = [
+            Device::Hpf,
+            Device::Hpf,
+            Device::Eq,
+            Device::DeEsser,
+            Device::Compressor,
+        ];
+        assert!(!chain.set_order(&dup));
+        assert_eq!(chain.order(), &DEFAULT_ORDER);
+
+        let mut reordered = DEFAULT_ORDER;
+        reordered.reverse();
+        assert!(chain.set_order(&reordered));
+        assert_eq!(chain.order()[0], Device::Compressor);
+    }
+
+    #[test]
+    fn reordering_changes_the_signal_but_stays_safe() {
+        let mut default = VocalChain::new(FS);
+        let mut reordered = VocalChain::new(FS);
+        let mut order = DEFAULT_ORDER;
+        order.swap(0, 4); // compressor first, HPF last
+        assert!(reordered.set_order(&order));
+
+        let mut p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            comp_thresh_db: -40.0,
+            comp_ratio: 8.0,
+            ..VocalChainParams::default()
+        };
+        p.sat_mix = 0.0;
+        p.deess_thresh_db = 0.0;
+        default.set_params(&p);
+        reordered.set_params(&p);
+
+        let n = 4_800;
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        for i in 0..n {
+            let x = db_to_lin(-6.0) * (2.0 * PI * 120.0 * i as f32 / FS).sin();
+            a[i] = x;
+            b[i] = x;
+        }
+        default.process_mono(&mut a);
+        reordered.process_mono(&mut b);
+        let diff: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(
+            diff > 1.0,
+            "reordering produced the same signal (diff = {diff})"
+        );
+        for y in b.iter() {
+            assert!(y.is_finite() && y.abs() <= db_to_lin(-1.0) + 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn reordering_preserves_device_state() {
+        let mut chain = VocalChain::new(FS);
+        let p = VocalChainParams {
+            comp_thresh_db: -40.0,
+            comp_ratio: 8.0,
+            ..VocalChainParams::default()
+        };
+        chain.set_params(&p);
+        run_chain(&mut chain, db_to_lin(-6.0), 220.0, 300.0);
+        let gr_before = chain.meters().comp_gr_db;
+        assert!(gr_before < -3.0, "compressor did not engage: {gr_before}");
+
+        let mut order = DEFAULT_ORDER;
+        order.rotate_left(1);
+        assert!(chain.set_order(&order));
+        // State survived the move: the compressor still reports its reduction.
+        assert!(
+            chain.meters().comp_gr_db < -3.0,
+            "state was reset by set_order"
+        );
     }
 
     #[test]
