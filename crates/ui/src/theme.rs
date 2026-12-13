@@ -1,9 +1,12 @@
 use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
 
 pub const BG_CANVAS: Color32 = Color32::from_rgb(0x0B, 0x09, 0x10);
-pub const BG_PANEL: Color32 = Color32::from_rgb(0x13, 0x10, 0x1B);
-pub const BG_WIDGET: Color32 = Color32::from_rgb(0x1B, 0x17, 0x26);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2A, 0x23, 0x3B);
+pub const BG_PANEL: Color32 = Color32::from_rgba_premultiplied(0x16, 0x12, 0x22, 0xE6);
+pub const BG_GLASS_DEEP: Color32 = Color32::from_rgba_premultiplied(0x0E, 0x0B, 0x17, 0xF0);
+pub const BG_WIDGET: Color32 = Color32::from_rgba_premultiplied(0x21, 0x1B, 0x31, 0xDC);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(0x3B, 0x31, 0x54, 0xCC);
+pub const GLASS_RIM: Color32 = Color32::from_rgba_premultiplied(0x52, 0x43, 0x76, 0xD8);
+pub const GLASS_SPECULAR: Color32 = Color32::from_rgba_premultiplied(0xC9, 0xA7, 0xFF, 0x55);
 
 pub const ACCENT_LILAC: Color32 = Color32::from_rgb(0xC9, 0xA7, 0xFF);
 pub const ACCENT_LILAC_DIM: Color32 = Color32::from_rgb(0x6D, 0x4C, 0xA8);

@@ -12,6 +12,7 @@ use shared::{
     Provider, VocalChainParams,
 };
 
+use crate::ascii_viz::AsciiVisualizer;
 use crate::theme;
 
 pub trait EngineBridge {
@@ -88,6 +89,7 @@ pub struct OxideApp {
     ai_busy: bool,
     ai_rx: Option<Receiver<Result<AiEngineerResponse, AiError>>>,
     status_line: String,
+    visualizer: AsciiVisualizer,
 }
 
 impl OxideApp {
@@ -113,6 +115,7 @@ impl OxideApp {
             ai_busy: false,
             ai_rx: None,
             status_line: "Pregătit".to_owned(),
+            visualizer: AsciiVisualizer::default(),
         }
     }
 
@@ -617,17 +620,22 @@ impl eframe::App for OxideApp {
                 });
             });
 
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::BG_CANVAS).inner_margin(egui::Margin::same(12)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    panel_frame().show(ui, |ui| {
+                        self.visualizer.ui(ui, meters, self.bpm, dt);
+                    });
+                    ui.add_space(10.0);
                     self.render_tracks(ui, meters);
                     ui.add_space(10.0);
                     self.render_vocal_chain(ui, meters);
                 });
             });
 
-        if meters.is_playing || self.ai_busy {
+        if meters.is_playing || self.ai_busy || self.visualizer.is_active() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
@@ -636,9 +644,9 @@ impl eframe::App for OxideApp {
 fn panel_frame() -> Frame {
     Frame::new()
         .fill(theme::BG_PANEL)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12))
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM))
 }
 
 #[allow(clippy::too_many_arguments)]

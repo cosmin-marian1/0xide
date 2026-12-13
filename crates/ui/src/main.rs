@@ -1,4 +1,5 @@
 mod app;
+mod ascii_viz;
 mod theme;
 
 pub use app::{EngineBridge, MockEngineBridge, OxideApp};
