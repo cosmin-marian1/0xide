@@ -6,7 +6,7 @@ pub mod params;
 pub use ai::{AiEngineerRequest, AiEngineerResponse, Provider};
 pub use analysis::AudioAnalysisReport;
 pub use engine::{
-    EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, WaveformPeaks, MAX_TRACKS,
+    AuxBus, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, WaveformPeaks, MAX_TRACKS,
     MAX_WAVEFORM_PEAKS,
 };
 pub use params::{EqBand, VocalChainParams};
@@ -56,6 +56,8 @@ mod tests {
         round_trip(EngineCommand::SetInputMonitoring(false));
         round_trip(EngineCommand::SetTrackKind(track, TrackKind::Audio));
         round_trip(EngineCommand::SetTrackGainDb(track, -3.0));
+        round_trip(EngineCommand::SetTrackSend(track, AuxBus::Reverb, 0.3));
+        round_trip(EngineCommand::SetTrackSend(track, AuxBus::Delay, 0.5));
         round_trip(EngineCommand::SetTrackMute(track, true));
         round_trip(EngineCommand::SetTrackSolo(track, true));
         round_trip(EngineCommand::SetTrackParams(track, params));
