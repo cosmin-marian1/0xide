@@ -72,7 +72,12 @@ impl Engine {
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
-            EngineCommand::AddTrack(_)
+            EngineCommand::AddTrack { .. }
+            | EngineCommand::RemoveTrack(_)
+            | EngineCommand::SetTrackGainDb(..)
+            | EngineCommand::SetTrackMute(..)
+            | EngineCommand::SetTrackSolo(..)
+            | EngineCommand::SetTrackParams(..)
             | EngineCommand::LoadClip(..)
             | EngineCommand::SetTrackEnabled(..) => {
                 Err("Dynamic tracks are not implemented yet".into())
@@ -411,16 +416,7 @@ fn gain_from_db(db: f32) -> Result<f32> {
 }
 
 fn empty_snapshot() -> MeterSnapshot {
-    MeterSnapshot {
-        vocal_peak_l: 0.0,
-        vocal_peak_r: 0.0,
-        beat_peak_l: 0.0,
-        beat_peak_r: 0.0,
-        comp_gr_db: 0.0,
-        playhead_sec: 0.0,
-        is_playing: false,
-        is_recording: false,
-    }
+    MeterSnapshot::default()
 }
 
 #[cfg(test)]

@@ -55,9 +55,10 @@ pub struct AudioAnalysisReport {
 
 ## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
-- V0.2: `TrackId(pub u32)` identifică stabil un track și se serializează ca număr JSON.
-- Comenzi V0.2: `AddTrack(TrackId)` creează un track gol cu ID-ul furnizat, `LoadClip(TrackId, PathBuf)` încarcă un clip pe track, iar `SetTrackEnabled(TrackId, bool)` îl activează sau dezactivează. Implementarea comenzilor în engine este taskul V0.2 #2.
-- `MeterSnapshot` (Copy, trimis prin `triple_buffer`): `vocal_peak_l`, `vocal_peak_r`, `beat_peak_l`, `beat_peak_r`, `comp_gr_db`, `playhead_sec`, `is_playing`, `is_recording`.
+- V0.2: `TrackId(pub u32)` este un ID stabil, serializat ca număr JSON. ID-urile 0 și 1 identifică Beat și Vocal. ID-ul unui track rămâne același când alt track este șters.
+- `AddTrack { id: TrackId, name: String }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
+- `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` semnalează o captură întreruptă de o limită de buffer. Câmpurile V0.1 rămân disponibile.
+- Waveform-ul live va fi publicat printr-un buffer separat în taskul #3.
 
 ## 4. Contract AI Engineer (`ai-mixer` ↔ UI)
 
