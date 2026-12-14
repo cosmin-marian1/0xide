@@ -1,6 +1,6 @@
-use dsp::{Device, VocalChain};
+use dsp::{Device, VocalChain, DEFAULT_ORDER};
 use rtrb::{Consumer, Producer};
-use shared::{MeterSnapshot, VocalChainParams};
+use shared::{MeterSnapshot, TrackId, TrackMeter, VocalChainParams, MAX_TRACKS};
 
 use crate::{empty_snapshot, Frame};
 
@@ -9,50 +9,173 @@ pub(crate) enum Control {
     Stop,
     StartRecord,
     StopRecord,
-    Params(VocalChainParams),
+    Replace(usize, Option<Box<RenderTrack>>),
+    Settings(usize, Settings),
     ChainOrder([Device; 5]),
-    BeatGain(f32),
-    VocalGain(f32),
 }
 
 pub(crate) enum Capture {
     Start,
     Sample(f32),
+    Stop,
     Truncated,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    pub(crate) params: VocalChainParams,
+    pub(crate) gain: f32,
+    pub(crate) enabled: bool,
+    pub(crate) mute: bool,
+    pub(crate) solo: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            params: VocalChainParams {
+                bypass: true,
+                ..VocalChainParams::default()
+            },
+            gain: 1.0,
+            enabled: true,
+            mute: false,
+            solo: false,
+        }
+    }
+}
+
+pub(crate) struct RenderTrack {
+    id: TrackId,
+    frames: Vec<Frame>,
+    pub(crate) settings: Settings,
+    pub(crate) chain: VocalChain,
+    meter: TrackMeter,
+}
+
+impl RenderTrack {
+    pub(crate) fn new(id: TrackId, frames: Vec<Frame>, settings: Settings, rate: u32) -> Self {
+        let mut chain = VocalChain::new(rate as f32);
+        chain.set_params(&settings.params);
+        chain.set_order(&DEFAULT_ORDER);
+        Self {
+            id,
+            frames,
+            settings,
+            chain,
+            meter: TrackMeter {
+                id,
+                ..TrackMeter::default()
+            },
+        }
+    }
+}
+
+pub(crate) struct Mixer {
+    pub(crate) tracks: [Option<Box<RenderTrack>>; MAX_TRACKS],
+}
+
+impl Mixer {
+    pub(crate) fn empty() -> Self {
+        Self {
+            tracks: std::array::from_fn(|_| None),
+        }
+    }
+
+    pub(crate) fn len(&self, take_len: Option<usize>) -> usize {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, track)| {
+                let track = track.as_ref()?;
+                Some(if slot == 1 {
+                    take_len.unwrap_or(track.frames.len())
+                } else {
+                    track.frames.len()
+                })
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn soloed(&self) -> bool {
+        self.tracks
+            .iter()
+            .flatten()
+            .any(|t| t.settings.enabled && !t.settings.mute && t.settings.solo)
+    }
+
+    pub(crate) fn frame(&mut self, index: usize, take: Option<f32>, soloed: bool) -> Frame {
+        let mut mix = (0.0, 0.0);
+        for (slot, track) in self.tracks.iter_mut().enumerate() {
+            let Some(track) = track else { continue };
+            let (left, right) = match (slot, take) {
+                (1, Some(sample)) => (sample, sample),
+                _ => track.frames.get(index).copied().unwrap_or_default(),
+            };
+            let (left, right) = track.chain.process_frame(left, right);
+            let settings = track.settings;
+            if settings.enabled && !settings.mute && (!soloed || settings.solo) {
+                let left = left * settings.gain;
+                let right = right * settings.gain;
+                mix.0 += left;
+                mix.1 += right;
+                track.meter.peak_l = track.meter.peak_l.max(left.abs());
+                track.meter.peak_r = track.meter.peak_r.max(right.abs());
+            }
+        }
+        (mix.0.clamp(-1.0, 1.0), mix.1.clamp(-1.0, 1.0))
+    }
+
+    fn reset(&mut self) {
+        for track in self.tracks.iter_mut().flatten() {
+            track.chain.reset();
+        }
+    }
+}
+
 pub(crate) struct Graph {
-    pub(crate) beat: Vec<Frame>,
+    pub(crate) tracks: Mixer,
     pub(crate) voice: Vec<f32>,
-    pub(crate) dsp: VocalChain,
     pub(crate) control: Consumer<Control>,
+    pub(crate) retired: Producer<Box<RenderTrack>>,
     pub(crate) input: Consumer<f32>,
     pub(crate) recorded: Producer<Capture>,
     pub(crate) meters: triple_buffer::Input<MeterSnapshot>,
-    pub(crate) previous_peaks: MeterSnapshot,
     pub(crate) sample_rate: u32,
-    pub(crate) beat_gain: f32,
-    pub(crate) vocal_gain: f32,
     pub(crate) cursor: usize,
     pub(crate) voice_len: usize,
+    pub(crate) use_take: bool,
     pub(crate) playing: bool,
     pub(crate) recording: bool,
+    pub(crate) recording_truncated: bool,
 }
 
 impl Graph {
+    fn finish_recording(&mut self) {
+        if self.recording {
+            let _ = self.recorded.push(Capture::Stop);
+            self.recording = false;
+        }
+    }
+
     pub(crate) fn render<T: cpal::Sample + cpal::FromSample<f32>>(
         &mut self,
         data: &mut [T],
         channels: usize,
     ) {
-        while let Ok(command) = self.control.pop() {
+        // Leave commands queued when the control thread has not reclaimed old tracks.
+        while self.retired.slots() > 0 {
+            let Ok(command) = self.control.pop() else {
+                break;
+            };
             match command {
                 Control::Play => self.playing = true,
                 Control::Stop => {
                     self.playing = false;
-                    self.recording = false;
+                    self.finish_recording();
                     self.cursor = 0;
-                    self.dsp.reset();
+                    self.tracks.reset();
                 }
                 Control::StartRecord => {
                     for _ in 0..self.input.slots() {
@@ -63,26 +186,52 @@ impl Graph {
                     }
                     let _ = self.recorded.push(Capture::Start);
                     self.recording = true;
+                    self.recording_truncated = false;
                     self.playing = true;
                     self.cursor = 0;
                     self.voice_len = 0;
-                    self.dsp.reset();
+                    self.use_take = true;
+                    self.tracks.reset();
                 }
-                Control::StopRecord => self.recording = false,
-                Control::Params(params) => self.dsp.set_params(&params),
+                Control::StopRecord => self.finish_recording(),
+                Control::Replace(slot, next) => {
+                    if let Some(old) = std::mem::replace(&mut self.tracks.tracks[slot], next) {
+                        let _ = self.retired.push(old);
+                    }
+                    if slot == 1 {
+                        self.use_take = false;
+                    }
+                }
+                Control::Settings(slot, settings) => {
+                    if let Some(track) = &mut self.tracks.tracks[slot] {
+                        if track.settings.params != settings.params {
+                            track.chain.set_params(&settings.params);
+                        }
+                        track.settings = settings;
+                    }
+                }
                 Control::ChainOrder(order) => {
-                    self.dsp.set_order(&order);
+                    if let Some(track) = &mut self.tracks.tracks[1] {
+                        track.chain.set_order(&order);
+                    }
                 }
-                Control::BeatGain(gain) => self.beat_gain = gain,
-                Control::VocalGain(gain) => self.vocal_gain = gain,
             }
         }
-        let mut snapshot = empty_snapshot();
+
+        let seconds = (data.len() / channels) as f32 / self.sample_rate as f32;
+        let decay = 10.0_f32.powf(-seconds);
+        for track in self.tracks.tracks.iter_mut().flatten() {
+            track.meter.peak_l *= decay;
+            track.meter.peak_r *= decay;
+            track.meter.peak_hold *= 10.0_f32.powf(-seconds * 0.2);
+        }
+
+        let soloed = self.tracks.soloed();
+        let clip_len = self.tracks.len(self.use_take.then_some(0));
         for output in data.chunks_exact_mut(channels) {
             let input = self.input.pop().unwrap_or(0.0);
             let mut mixed = (0.0, 0.0);
             if self.playing {
-                let beat = self.beat.get(self.cursor).copied().unwrap_or_default();
                 if self.recording {
                     if self.cursor < self.voice.len() && self.recorded.slots() > 1 {
                         let _ = self.recorded.push(Capture::Sample(input));
@@ -91,25 +240,27 @@ impl Graph {
                     } else {
                         let _ = self.recorded.push(Capture::Truncated);
                         self.recording = false;
+                        self.recording_truncated = true;
                     }
                 }
-                let voice = if self.cursor < self.voice_len {
-                    self.voice[self.cursor]
-                } else {
-                    0.0
-                };
-                let (beat, vocal, mix) =
-                    mix_frame(&mut self.dsp, beat, voice, self.beat_gain, self.vocal_gain);
-                mixed = mix;
-                snapshot.beat_peak_l = snapshot.beat_peak_l.max(beat.0.abs());
-                snapshot.beat_peak_r = snapshot.beat_peak_r.max(beat.1.abs());
-                snapshot.vocal_peak_l = snapshot.vocal_peak_l.max(vocal.0.abs());
-                snapshot.vocal_peak_r = snapshot.vocal_peak_r.max(vocal.1.abs());
+                let take = self.use_take.then(|| {
+                    if self.cursor < self.voice_len {
+                        self.voice[self.cursor]
+                    } else {
+                        0.0
+                    }
+                });
+                mixed = self.tracks.frame(self.cursor, take, soloed);
                 self.cursor += 1;
-                if !self.recording && self.cursor >= self.beat.len().max(self.voice_len) {
+                let len = if self.use_take {
+                    clip_len.max(self.voice_len)
+                } else {
+                    clip_len
+                };
+                if !self.recording && self.cursor >= len {
                     self.playing = false;
                     self.cursor = 0;
-                    self.dsp.reset();
+                    self.tracks.reset();
                 }
             }
             if channels == 1 {
@@ -120,45 +271,32 @@ impl Graph {
                 output[2..].fill(T::from_sample(0.0));
             }
         }
-        // Release by 20 dB per second, independent of callback size.
-        let seconds = (data.len() / channels) as f32 / self.sample_rate as f32;
-        let decay = 10.0_f32.powf(-seconds);
-        snapshot.beat_peak_l = snapshot
-            .beat_peak_l
-            .max(self.previous_peaks.beat_peak_l * decay);
-        snapshot.beat_peak_r = snapshot
-            .beat_peak_r
-            .max(self.previous_peaks.beat_peak_r * decay);
-        snapshot.vocal_peak_l = snapshot
-            .vocal_peak_l
-            .max(self.previous_peaks.vocal_peak_l * decay);
-        snapshot.vocal_peak_r = snapshot
-            .vocal_peak_r
-            .max(self.previous_peaks.vocal_peak_r * decay);
-        self.previous_peaks = snapshot;
+
+        let mut snapshot = empty_snapshot();
+        for track in self.tracks.tracks.iter_mut().flatten() {
+            let meter = &mut track.meter;
+            meter.peak_hold = meter.peak_hold.max(meter.peak_l.max(meter.peak_r));
+            snapshot.tracks[usize::from(snapshot.track_count)] = *meter;
+            snapshot.track_count += 1;
+            match track.id {
+                TrackId(0) => {
+                    snapshot.beat_peak_l = meter.peak_l;
+                    snapshot.beat_peak_r = meter.peak_r;
+                }
+                TrackId(1) => {
+                    snapshot.vocal_peak_l = meter.peak_l;
+                    snapshot.vocal_peak_r = meter.peak_r;
+                    snapshot.comp_gr_db = track.chain.meters().comp_gr_db;
+                }
+                _ => {}
+            }
+        }
         snapshot.playhead_sec = self.cursor as f32 / self.sample_rate as f32;
         snapshot.is_playing = self.playing;
         snapshot.is_recording = self.recording;
-        snapshot.comp_gr_db = self.dsp.meters().comp_gr_db;
+        snapshot.recording_truncated = self.recording_truncated;
         self.meters.write(snapshot);
     }
-}
-
-pub(crate) fn mix_frame(
-    chain: &mut VocalChain,
-    beat: Frame,
-    raw: f32,
-    beat_gain: f32,
-    vocal_gain: f32,
-) -> (Frame, Frame, Frame) {
-    let (left, right) = chain.process_frame(raw, raw);
-    let beat = (beat.0 * beat_gain, beat.1 * beat_gain);
-    let vocal = (left * vocal_gain, right * vocal_gain);
-    let mix = (
-        (beat.0 + vocal.0).clamp(-1.0, 1.0),
-        (beat.1 + vocal.1).clamp(-1.0, 1.0),
-    );
-    (beat, vocal, mix)
 }
 
 #[cfg(test)]
@@ -172,23 +310,31 @@ mod tests {
         let (mut microphone, input) = RingBuffer::new(4);
         let (recorded, mut take) = RingBuffer::new(8);
         let (meters, mut snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
-        let mut dsp = VocalChain::new(48_000.0);
-        dsp.set_params(&VocalChainParams {
-            bypass: true,
-            ..VocalChainParams::default()
-        });
+        let (retired, _reclaimed) = RingBuffer::new(8);
+        let mut tracks = Mixer::empty();
+        tracks.tracks[0] = Some(Box::new(RenderTrack::new(
+            TrackId(0),
+            vec![(0.0, 0.0), (0.25, 0.0)],
+            Settings::default(),
+            48_000,
+        )));
+        tracks.tracks[1] = Some(Box::new(RenderTrack::new(
+            TrackId(1),
+            Vec::new(),
+            Settings::default(),
+            48_000,
+        )));
         let mut graph = Graph {
-            beat: vec![(0.0, 0.0), (0.25, 0.0)],
+            tracks,
+            retired,
             voice: vec![0.0; 4],
-            dsp,
             control,
             input,
             recorded,
             meters,
-            previous_peaks: empty_snapshot(),
             sample_rate: 48_000,
-            beat_gain: 1.0,
-            vocal_gain: 1.0,
+            recording_truncated: false,
+            use_take: true,
             cursor: 0,
             voice_len: 0,
             playing: false,
@@ -211,6 +357,7 @@ mod tests {
         graph.render(&mut [0.0_f32; 2], 2);
         graph.render(&mut output, 2);
         assert_eq!(output, [0.5, 0.25]);
+        assert!(matches!(take.pop().unwrap(), Capture::Stop));
         assert!(!snapshot.read().is_recording);
         graph.render(&mut output, 2);
         assert!(snapshot.read().beat_peak_l > 0.24);
@@ -221,7 +368,10 @@ mod tests {
         assert!(commands.push(Control::ChainOrder(order)).is_ok());
         assert!(commands.push(Control::StartRecord).is_ok());
         graph.render(&mut [0.0_f32; 10], 2);
-        assert_eq!(graph.dsp.order(), &order);
+        assert_eq!(
+            graph.tracks.tracks[1].as_ref().unwrap().chain.order(),
+            &order
+        );
         assert!(!snapshot.read().is_recording);
         assert!(matches!(take.pop().unwrap(), Capture::Start));
         for _ in 0..4 {

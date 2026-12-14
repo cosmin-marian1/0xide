@@ -9,10 +9,10 @@ use std::sync::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use dsp::{is_valid_order, Device, VocalChain, DEFAULT_ORDER};
-use graph::{mix_frame, Capture, Control, Graph};
+use dsp::{is_valid_order, Device, DEFAULT_ORDER};
+use graph::{Capture, Control, Graph, Mixer, RenderTrack, Settings};
 use rtrb::{Consumer, Producer, RingBuffer};
-use shared::{EngineCommand, MeterSnapshot, VocalChainParams};
+use shared::{EngineCommand, MeterSnapshot, TrackId, TrackMeter, VocalChainParams, MAX_TRACKS};
 use wav::Beat;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -22,14 +22,35 @@ const OFFLINE_RATE: u32 = 48_000;
 const MAX_RECORD_SECONDS: usize = 120;
 
 pub struct Engine {
-    beat: Option<Beat>,
+    tracks: [Option<Track>; MAX_TRACKS],
     voice: Vec<f32>,
     recording_truncated: bool,
-    params: VocalChainParams,
+    capture_pending: bool,
     chain_order: [Device; 5],
-    beat_gain: f32,
-    vocal_gain: f32,
     active: Option<Active>,
+}
+
+struct Track {
+    id: TrackId,
+    name: String,
+    clip: Option<Beat>,
+    settings: Settings,
+}
+
+impl Track {
+    fn new(id: TrackId, name: String) -> Self {
+        Self {
+            id,
+            name,
+            clip: None,
+            settings: Settings::default(),
+        }
+    }
+
+    fn renderer(&self, clip: Option<&Beat>, rate: u32) -> Box<RenderTrack> {
+        let frames = clip.map_or_else(Vec::new, |clip| clip.at_rate(rate));
+        Box::new(RenderTrack::new(self.id, frames, self.settings, rate))
+    }
 }
 
 struct Active {
@@ -37,6 +58,7 @@ struct Active {
     input: Option<cpal::Stream>,
     microphone: Option<Producer<f32>>,
     control: Producer<Control>,
+    retired: Consumer<Box<RenderTrack>>,
     recorded: Consumer<Capture>,
     meters: triple_buffer::Output<MeterSnapshot>,
     failed: Arc<AtomicBool>,
@@ -51,36 +73,48 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
+        let mut tracks = std::array::from_fn(|_| None);
+        tracks[0] = Some(Track::new(TrackId(0), "Beat".into()));
+        let mut vocal = Track::new(TrackId(1), "Vocal".into());
+        vocal.settings.params = VocalChainParams::default();
+        tracks[1] = Some(vocal);
         Self {
-            beat: None,
+            tracks,
             voice: Vec::new(),
             recording_truncated: false,
-            params: VocalChainParams::default(),
+            capture_pending: false,
             chain_order: DEFAULT_ORDER,
-            beat_gain: 1.0,
-            vocal_gain: 1.0,
             active: None,
         }
     }
 
     pub fn start(&mut self) -> Result<()> {
         if self.active.is_none() {
-            self.active = Some(self.open_output(self.beat.as_ref())?);
+            self.active = Some(self.open_output()?);
         }
         Ok(())
     }
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
-            EngineCommand::AddTrack { .. }
-            | EngineCommand::RemoveTrack(_)
-            | EngineCommand::SetTrackGainDb(..)
-            | EngineCommand::SetTrackMute(..)
-            | EngineCommand::SetTrackSolo(..)
-            | EngineCommand::SetTrackParams(..)
-            | EngineCommand::LoadClip(..)
-            | EngineCommand::SetTrackEnabled(..) => {
-                Err("Dynamic tracks are not implemented yet".into())
+            EngineCommand::AddTrack { id, name } => self.add_track(id, name),
+            EngineCommand::RemoveTrack(id) => self.remove_track(id),
+            EngineCommand::LoadClip(id, path) => self.load_clip(id, &path),
+            EngineCommand::SetTrackEnabled(id, enabled) => {
+                self.change_settings(id, |settings| settings.enabled = enabled)
+            }
+            EngineCommand::SetTrackGainDb(id, db) => {
+                let gain = gain_from_db(db)?;
+                self.change_settings(id, |settings| settings.gain = gain)
+            }
+            EngineCommand::SetTrackMute(id, mute) => {
+                self.change_settings(id, |settings| settings.mute = mute)
+            }
+            EngineCommand::SetTrackSolo(id, solo) => {
+                self.change_settings(id, |settings| settings.solo = solo)
+            }
+            EngineCommand::SetTrackParams(id, params) => {
+                self.change_settings(id, |settings| settings.params = params.clamped())
             }
             EngineCommand::Play => {
                 self.start()?;
@@ -88,36 +122,85 @@ impl Engine {
             }
             EngineCommand::Stop => self.stop_capture(Control::Stop),
             EngineCommand::StartRecord => {
+                self.drain_recording();
+                if self.capture_pending {
+                    return Err("The previous capture is still active".into());
+                }
                 self.start()?;
                 let active = self.active_mut()?;
                 if active.control.is_full() {
                     return Err("Audio command queue is full".into());
                 }
                 active.start_input()?;
-                active.send(Control::StartRecord)
+                active.send(Control::StartRecord)?;
+                self.capture_pending = true;
+                Ok(())
             }
             EngineCommand::StopRecord => self.stop_capture(Control::StopRecord),
             EngineCommand::LoadBeat(path) => self.load_beat(&path),
             EngineCommand::ExportWav(path) => self.export_wav(&path),
             EngineCommand::UpdateVocalParams(params) => {
-                let params = params.clamped();
-                self.update(Control::Params(params))?;
-                self.params = params;
-                Ok(())
+                self.send_command(EngineCommand::SetTrackParams(TrackId(1), params))
             }
             EngineCommand::SetBeatGainDb(db) => {
-                let gain = gain_from_db(db)?;
-                self.update(Control::BeatGain(gain))?;
-                self.beat_gain = gain;
-                Ok(())
+                self.send_command(EngineCommand::SetTrackGainDb(TrackId(0), db))
             }
             EngineCommand::SetVocalGainDb(db) => {
-                let gain = gain_from_db(db)?;
-                self.update(Control::VocalGain(gain))?;
-                self.vocal_gain = gain;
-                Ok(())
+                self.send_command(EngineCommand::SetTrackGainDb(TrackId(1), db))
             }
         }
+    }
+
+    pub fn track_name(&self, id: TrackId) -> Option<&str> {
+        self.tracks
+            .iter()
+            .flatten()
+            .find(|track| track.id == id)
+            .map(|track| track.name.as_str())
+    }
+
+    fn slot(&self, id: TrackId) -> Result<usize> {
+        self.tracks
+            .iter()
+            .position(|track| track.as_ref().is_some_and(|track| track.id == id))
+            .ok_or_else(|| format!("Unknown track {}", id.0).into())
+    }
+
+    fn add_track(&mut self, id: TrackId, name: String) -> Result<()> {
+        if self.slot(id).is_ok() {
+            return Err(format!("Track {} already exists", id.0).into());
+        }
+        let slot = self
+            .tracks
+            .iter()
+            .position(Option::is_none)
+            .ok_or("Track limit reached")?;
+        let track = Track::new(id, name);
+        if let Some(active) = &self.active {
+            let renderer = track.renderer(None, active.sample_rate);
+            self.update(Control::Replace(slot, Some(renderer)))?;
+        }
+        self.tracks[slot] = Some(track);
+        Ok(())
+    }
+
+    fn remove_track(&mut self, id: TrackId) -> Result<()> {
+        let slot = self.slot(id)?;
+        if slot < 2 {
+            return Err("Beat and Vocal tracks cannot be removed".into());
+        }
+        self.update(Control::Replace(slot, None))?;
+        self.tracks[slot] = None;
+        Ok(())
+    }
+
+    fn change_settings(&mut self, id: TrackId, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let slot = self.slot(id)?;
+        let mut settings = self.tracks[slot].as_ref().unwrap().settings;
+        change(&mut settings);
+        self.update(Control::Settings(slot, settings))?;
+        self.tracks[slot].as_mut().unwrap().settings = settings;
+        Ok(())
     }
 
     /// Update the effect order for both playback and offline export.
@@ -132,9 +215,18 @@ impl Engine {
 
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
         self.drain_recording();
-        self.active
-            .as_mut()
-            .map_or_else(empty_snapshot, |active| *active.meters.read())
+        if let Some(active) = &mut self.active {
+            return *active.meters.read();
+        }
+        let mut snapshot = empty_snapshot();
+        for track in self.tracks.iter().flatten() {
+            snapshot.tracks[usize::from(snapshot.track_count)] = TrackMeter {
+                id: track.id,
+                ..TrackMeter::default()
+            };
+            snapshot.track_count += 1;
+        }
+        snapshot
     }
 
     /// Whether the current take stopped after reaching capture capacity.
@@ -146,7 +238,18 @@ impl Engine {
     pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
         self.drain_recording();
         if self.voice.is_empty() {
-            return Err("Record a vocal take before analyzing".into());
+            if let Some(clip) = self.tracks[1]
+                .as_ref()
+                .and_then(|track| track.clip.as_ref())
+            {
+                let samples = clip
+                    .samples
+                    .iter()
+                    .map(|(left, right)| (left + right) * 0.5)
+                    .collect();
+                return Ok((clip.sample_rate, samples));
+            }
+            return Err("Record or load a vocal take before analyzing".into());
         }
         let sample_rate = self
             .active
@@ -156,31 +259,60 @@ impl Engine {
     }
 
     pub fn load_beat(&mut self, path: &Path) -> Result<()> {
-        let beat = Beat::read(path)?;
-        if self.active.is_some() {
-            self.stop_capture(Control::Stop)?;
-            self.drain_recording();
-            self.active = Some(self.open_output(Some(&beat))?);
+        self.load_clip(TrackId(0), path)
+    }
+
+    fn load_clip(&mut self, id: TrackId, path: &Path) -> Result<()> {
+        let slot = self.slot(id)?;
+        let clip = Beat::read(path)?;
+        self.drain_recording();
+        if slot == 1 && self.capture_pending {
+            return Err("Stop recording before replacing the Vocal clip".into());
         }
-        self.beat = Some(beat);
+        if let Some(active) = &self.active {
+            let track = self.tracks[slot].as_ref().unwrap();
+            let mut renderer = track.renderer(Some(&clip), active.sample_rate);
+            if slot == 1 {
+                renderer.chain.set_order(&self.chain_order);
+            }
+            self.update(Control::Replace(slot, Some(renderer)))?;
+        }
+        self.tracks[slot].as_mut().unwrap().clip = Some(clip);
+        if slot == 1 {
+            self.voice.clear();
+        }
         Ok(())
+    }
+
+    fn mixer(&self, sample_rate: u32) -> Mixer {
+        let mut mixer = Mixer::empty();
+        for (slot, track) in self.tracks.iter().enumerate() {
+            if let Some(track) = track {
+                let mut renderer = track.renderer(track.clip.as_ref(), sample_rate);
+                if slot == 1 {
+                    renderer.chain.set_order(&self.chain_order);
+                }
+                mixer.tracks[slot] = Some(renderer);
+            }
+        }
+        mixer
     }
 
     pub fn export_wav(&mut self, path: &Path) -> Result<()> {
         self.drain_recording();
         let sample_rate = self.active.as_ref().map_or_else(
             || {
-                self.beat
-                    .as_ref()
-                    .map_or(OFFLINE_RATE, |beat| beat.sample_rate)
+                self.tracks
+                    .iter()
+                    .flatten()
+                    .find_map(|track| track.clip.as_ref())
+                    .map_or(OFFLINE_RATE, |clip| clip.sample_rate)
             },
             |active| active.sample_rate,
         );
-        let beat = self
-            .beat
-            .as_ref()
-            .map_or_else(Vec::new, |beat| beat.at_rate(sample_rate));
-        let len = beat.len().max(self.voice.len());
+        let mut mixer = self.mixer(sample_rate);
+        let has_take = !self.voice.is_empty();
+        let len = mixer.len(has_take.then_some(self.voice.len()));
         if len == 0 {
             return Err("There is no audio to export".into());
         }
@@ -194,13 +326,10 @@ impl Engine {
                 sample_format: hound::SampleFormat::Int,
             },
         )?;
-        let mut chain = VocalChain::new(sample_rate as f32);
-        chain.set_params(&self.params);
-        chain.set_order(&self.chain_order);
+        let soloed = mixer.soloed();
         for index in 0..len {
-            let frame = beat.get(index).copied().unwrap_or_default();
-            let voice = self.voice.get(index).copied().unwrap_or_default();
-            let (_, _, mix) = mix_frame(&mut chain, frame, voice, self.beat_gain, self.vocal_gain);
+            let take = has_take.then(|| self.voice.get(index).copied().unwrap_or_default());
+            let mix = mixer.frame(index, take, soloed);
             for sample in [mix.0, mix.1] {
                 writer.write_sample((sample * 8_388_607.0).round() as i32)?;
             }
@@ -216,9 +345,14 @@ impl Engine {
                     Capture::Sample(sample) => self.voice.push(sample),
                     Capture::Start => {
                         self.voice.clear();
+                        self.tracks[1].as_mut().unwrap().clip = None;
                         self.recording_truncated = false;
                     }
-                    Capture::Truncated => self.recording_truncated = true,
+                    Capture::Stop => self.capture_pending = false,
+                    Capture::Truncated => {
+                        self.recording_truncated = true;
+                        self.capture_pending = false;
+                    }
                 }
             }
         }
@@ -251,7 +385,7 @@ impl Engine {
         Ok(())
     }
 
-    fn open_output(&self, beat: Option<&Beat>) -> Result<Active> {
+    fn open_output(&self) -> Result<Active> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("No default audio output device")?;
@@ -259,40 +393,29 @@ impl Engine {
         let format = supported.sample_format();
         let config = supported.config();
         let sample_rate = config.sample_rate.0;
-        if !self.voice.is_empty()
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|active| active.sample_rate != sample_rate)
-        {
-            return Err("Output sample rate changed while a voice take was loaded".into());
-        }
         let capacity = sample_rate as usize * MAX_RECORD_SECONDS;
         let (control, commands) = RingBuffer::new(64);
+        let (retired, reclaim) = RingBuffer::new(65);
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
         let (recorded, take) = RingBuffer::new(capacity + 64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
         let mut voice = vec![0.0; capacity];
         voice[..self.voice.len()].copy_from_slice(&self.voice);
-        let mut dsp = VocalChain::new(sample_rate as f32);
-        dsp.set_params(&self.params);
-        dsp.set_order(&self.chain_order);
         let graph = Graph {
-            beat: beat.map_or_else(Vec::new, |beat| beat.at_rate(sample_rate)),
+            tracks: self.mixer(sample_rate),
             voice,
-            dsp,
             control: commands,
+            retired,
             input,
             recorded,
             meters,
-            previous_peaks: empty_snapshot(),
             sample_rate,
-            beat_gain: self.beat_gain,
-            vocal_gain: self.vocal_gain,
             cursor: 0,
             voice_len: self.voice.len(),
+            use_take: !self.voice.is_empty(),
             playing: false,
             recording: false,
+            recording_truncated: self.recording_truncated,
         };
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match format {
@@ -307,6 +430,7 @@ impl Engine {
             input: None,
             microphone: Some(microphone),
             control,
+            retired: reclaim,
             recorded: take,
             meters: snapshot,
             failed,
@@ -317,6 +441,7 @@ impl Engine {
 
 impl Active {
     fn send(&mut self, command: Control) -> Result<()> {
+        while self.retired.pop().is_ok() {}
         self.control
             .push(command)
             .map_err(|_| "Audio command queue is full".into())
@@ -445,7 +570,7 @@ mod tests {
             writer.finalize()?;
 
             let mut engine = Engine::new();
-            engine.send_command(EngineCommand::LoadBeat(input))?;
+            engine.send_command(EngineCommand::LoadBeat(input.clone()))?;
             engine.send_command(EngineCommand::SetBeatGainDb(-6.0206))?;
             engine.send_command(EngineCommand::ExportWav(output.clone()))?;
             let result = Beat::read(&output)?;
@@ -455,6 +580,30 @@ mod tests {
                 assert!((frame.0 - expected).abs() < 1e-6);
                 assert_eq!(frame.0, frame.1);
             }
+            for raw_id in 2..6 {
+                let id = TrackId(raw_id);
+                engine.send_command(EngineCommand::AddTrack {
+                    id,
+                    name: format!("Track {raw_id}"),
+                })?;
+                engine.send_command(EngineCommand::LoadClip(id, input.clone()))?;
+            }
+            assert_eq!(engine.meter_snapshot().track_count, 6);
+            engine.send_command(EngineCommand::RemoveTrack(TrackId(2)))?;
+            assert!(engine
+                .send_command(EngineCommand::LoadClip(TrackId(2), input))
+                .is_err());
+            engine.send_command(EngineCommand::SetTrackMute(TrackId(3), true))?;
+            engine.send_command(EngineCommand::SetTrackEnabled(TrackId(4), false))?;
+            engine.send_command(EngineCommand::SetTrackSolo(TrackId(5), true))?;
+            engine.send_command(EngineCommand::SetTrackGainDb(TrackId(5), -12.0412))?;
+            engine.send_command(EngineCommand::ExportWav(output.clone()))?;
+            let result = Beat::read(&output)?;
+            for (frame, expected) in result.samples.iter().zip([0.0, 0.125, -0.125, 0.0]) {
+                assert!((frame.0 - expected).abs() < 1e-6);
+                assert_eq!(frame.0, frame.1);
+            }
+            assert_eq!(engine.meter_snapshot().tracks[4].id, TrackId(5));
             Ok(())
         })();
         std::fs::remove_dir_all(&directory)?;
