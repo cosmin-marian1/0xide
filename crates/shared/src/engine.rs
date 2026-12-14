@@ -8,18 +8,31 @@ use crate::VocalChainParams;
 #[serde(transparent)]
 pub struct TrackId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackKind {
+    Audio,
+    Vocal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EngineCommand {
     Play,
     Stop,
     StartRecord,
+    StartTrackRecord(TrackId),
+    SetInputMonitoring(bool),
     StopRecord,
     LoadBeat(PathBuf),
     UpdateVocalParams(VocalChainParams),
     SetBeatGainDb(f32),
     SetVocalGainDb(f32),
     ExportWav(PathBuf),
-    AddTrack { id: TrackId, name: String },
+    AddTrack {
+        id: TrackId,
+        name: String,
+        kind: TrackKind,
+    },
+    SetTrackKind(TrackId, TrackKind),
     RemoveTrack(TrackId),
     LoadClip(TrackId, PathBuf),
     SetTrackEnabled(TrackId, bool),

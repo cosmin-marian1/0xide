@@ -56,12 +56,16 @@ pub struct AudioAnalysisReport {
 ## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
 - V0.2: `TrackId(pub u32)` este un ID stabil, serializat ca număr JSON. ID-urile 0 și 1 identifică Beat și Vocal. ID-ul unui track rămâne același când alt track este șters.
-- `AddTrack { id: TrackId, name: String }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
+- `AddTrack { id: TrackId, name: String, kind: TrackKind }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
 - `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` semnalează o captură întreruptă de o limită de buffer. Câmpurile V0.1 rămân disponibile.
 - `Engine::live_waveform()` citește `Option<WaveformPeaks>` dintr-un triple buffer separat. `peaks[..len]` conține maxime absolute pentru captură, până la 2048 de valori. `frames_per_peak`, `frame_count` și `sample_rate` poziționează forma de undă pe axa timpului. `done` marchează finalul capturii, inclusiv trunchierea.
 
+- `TrackKind` are variantele `Audio` și `Vocal`. `SetTrackKind(TrackId, TrackKind)` schimbă tipul pistei și păstrează setările de mix. `StartTrackRecord(TrackId)` înregistrează pe pista Vocal specificată. Capturile sunt succesive, iar fiecare pistă păstrează propria captură. `StartRecord` folosește pista Vocal implicită, ID 1.
+- `SetInputMonitoring(bool)` controlează dacă microfonul intră în ieșirea audio în timpul capturii. Implicit este oprit. Captura rămâne disponibilă pentru redare și export.
+
 ## Changelog
 
+- V0.2 C1/C3: monitorizare de intrare implicit oprită și captură pe pista Vocal aleasă.
 - V0.2 #1 și #1b: ID-uri stabile, comenzi de editare per track și metere fixe.
 - V0.2 #2 și #3: mix și export multitrack, plus waveform live dintr-un buffer separat.
 - V0.2 QA: `SetTrackOrder(TrackId, [u8; 5])` acceptă o permutare a ID-urilor HPF=0, Gate=1, EQ=2, De-esser=3, Comp=4. `SetTrackDeviceEnabled(TrackId, [bool; 7])` folosește aceleași ID-uri, plus Saturation=5 și Limiter=6. Ordinea și activarea se aplică pentru redare și export.

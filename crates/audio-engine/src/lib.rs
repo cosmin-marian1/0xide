@@ -13,7 +13,8 @@ use dsp::{is_valid_order, Device, DEFAULT_ORDER};
 use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{
-    EngineCommand, MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
+    EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams, WaveformPeaks,
+    MAX_TRACKS,
 };
 use wav::Beat;
 
@@ -25,26 +26,34 @@ const MAX_RECORD_SECONDS: usize = 120;
 
 pub struct Engine {
     tracks: [Option<Track>; MAX_TRACKS],
-    voice: Vec<f32>,
     recording_truncated: bool,
-    capture_pending: bool,
+    capture_pending: Option<usize>,
+    input_monitoring: bool,
     active: Option<Active>,
 }
 
 struct Track {
     id: TrackId,
     name: String,
+    kind: TrackKind,
     clip: Option<Beat>,
     settings: Settings,
 }
 
 impl Track {
-    fn new(id: TrackId, name: String) -> Self {
+    fn new(id: TrackId, name: String, kind: TrackKind) -> Self {
         Self {
             id,
             name,
+            kind,
             clip: None,
-            settings: Settings::default(),
+            settings: Settings {
+                params: match kind {
+                    TrackKind::Audio => Settings::default().params,
+                    TrackKind::Vocal => dsp::vocal(),
+                },
+                ..Settings::default()
+            },
         }
     }
 
@@ -76,15 +85,15 @@ impl Default for Engine {
 impl Engine {
     pub fn new() -> Self {
         let mut tracks = std::array::from_fn(|_| None);
-        tracks[0] = Some(Track::new(TrackId(0), "Beat".into()));
-        let mut vocal = Track::new(TrackId(1), "Vocal".into());
+        tracks[0] = Some(Track::new(TrackId(0), "Beat".into(), TrackKind::Audio));
+        let mut vocal = Track::new(TrackId(1), "Vocal".into(), TrackKind::Vocal);
         vocal.settings.params = VocalChainParams::default();
         tracks[1] = Some(vocal);
         Self {
             tracks,
-            voice: Vec::new(),
             recording_truncated: false,
-            capture_pending: false,
+            capture_pending: None,
+            input_monitoring: false,
             active: None,
         }
     }
@@ -98,7 +107,21 @@ impl Engine {
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
-            EngineCommand::AddTrack { id, name } => self.add_track(id, name),
+            EngineCommand::AddTrack { id, name, kind } => self.add_track(id, name, kind),
+            EngineCommand::SetTrackKind(id, kind) => {
+                self.drain_recording();
+                let slot = self.slot(id)?;
+                if self.capture_pending == Some(slot) {
+                    return Err("Stop recording before changing the track type".into());
+                }
+                self.tracks[slot].as_mut().unwrap().kind = kind;
+                Ok(())
+            }
+            EngineCommand::SetInputMonitoring(enabled) => {
+                self.update(Control::InputMonitoring(enabled))?;
+                self.input_monitoring = enabled;
+                Ok(())
+            }
             EngineCommand::RemoveTrack(id) => self.remove_track(id),
             EngineCommand::LoadClip(id, path) => self.load_clip(id, &path),
             EngineCommand::SetTrackEnabled(id, enabled) => {
@@ -132,21 +155,8 @@ impl Engine {
                 self.active_mut()?.send(Control::Play)
             }
             EngineCommand::Stop => self.stop_capture(Control::Stop),
-            EngineCommand::StartRecord => {
-                self.drain_recording();
-                if self.capture_pending {
-                    return Err("The previous capture is still active".into());
-                }
-                self.start()?;
-                let active = self.active_mut()?;
-                if active.control.is_full() {
-                    return Err("Audio command queue is full".into());
-                }
-                active.start_input()?;
-                active.send(Control::StartRecord)?;
-                self.capture_pending = true;
-                Ok(())
-            }
+            EngineCommand::StartRecord => self.start_track_record(TrackId(1)),
+            EngineCommand::StartTrackRecord(id) => self.start_track_record(id),
             EngineCommand::StopRecord => self.stop_capture(Control::StopRecord),
             EngineCommand::LoadBeat(path) => self.load_beat(&path),
             EngineCommand::ExportWav(path) => self.export_wav(&path),
@@ -160,6 +170,32 @@ impl Engine {
                 self.send_command(EngineCommand::SetTrackGainDb(TrackId(1), db))
             }
         }
+    }
+
+    fn start_track_record(&mut self, id: TrackId) -> Result<()> {
+        self.drain_recording();
+        if self.capture_pending.is_some() {
+            return Err("The previous capture is still active".into());
+        }
+        let slot = self.slot(id)?;
+        let track = self.tracks[slot].as_ref().unwrap();
+        if track.kind != TrackKind::Vocal {
+            return Err("Select a Vocal track to record".into());
+        }
+        let settings = track.settings;
+        self.start()?;
+        let active = self.active_mut()?;
+        if active.control.is_full() {
+            return Err("Audio command queue is full".into());
+        }
+        let capacity = active.sample_rate as usize * MAX_RECORD_SECONDS;
+        let mut renderer =
+            RenderTrack::new(id, vec![(0.0, 0.0); capacity], settings, active.sample_rate);
+        renderer.frame_len = 0;
+        active.start_input()?;
+        active.send(Control::StartRecord(slot, Box::new(renderer)))?;
+        self.capture_pending = Some(slot);
+        Ok(())
     }
 
     pub fn track_name(&self, id: TrackId) -> Option<&str> {
@@ -177,7 +213,7 @@ impl Engine {
             .ok_or_else(|| format!("Unknown track {}", id.0).into())
     }
 
-    fn add_track(&mut self, id: TrackId, name: String) -> Result<()> {
+    fn add_track(&mut self, id: TrackId, name: String, kind: TrackKind) -> Result<()> {
         if self.slot(id).is_ok() {
             return Err(format!("Track {} already exists", id.0).into());
         }
@@ -186,7 +222,7 @@ impl Engine {
             .iter()
             .position(Option::is_none)
             .ok_or("Track limit reached")?;
-        let track = Track::new(id, name);
+        let track = Track::new(id, name, kind);
         if let Some(active) = &self.active {
             let renderer = track.renderer(None, active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
@@ -196,7 +232,11 @@ impl Engine {
     }
 
     fn remove_track(&mut self, id: TrackId) -> Result<()> {
+        self.drain_recording();
         let slot = self.slot(id)?;
+        if self.capture_pending == Some(slot) {
+            return Err("Stop recording before removing the track".into());
+        }
         if slot < 2 {
             return Err("Beat and Vocal tracks cannot be removed".into());
         }
@@ -256,25 +296,17 @@ impl Engine {
 
     pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
         self.drain_recording();
-        if self.voice.is_empty() {
-            if let Some(clip) = self.tracks[1]
-                .as_ref()
-                .and_then(|track| track.clip.as_ref())
-            {
-                let samples = clip
-                    .samples
-                    .iter()
-                    .map(|(left, right)| (left + right) * 0.5)
-                    .collect();
-                return Ok((clip.sample_rate, samples));
-            }
-            return Err("Record or load a vocal take before analyzing".into());
-        }
-        let sample_rate = self
-            .active
+        let clip = self.tracks[1]
             .as_ref()
-            .map_or(OFFLINE_RATE, |active| active.sample_rate);
-        Ok((sample_rate, self.voice.clone()))
+            .and_then(|track| track.clip.as_ref())
+            .filter(|clip| !clip.samples.is_empty())
+            .ok_or("Record or load a vocal take before analyzing")?;
+        let samples = clip
+            .samples
+            .iter()
+            .map(|(left, right)| (left + right) * 0.5)
+            .collect();
+        Ok((clip.sample_rate, samples))
     }
 
     pub fn load_beat(&mut self, path: &Path) -> Result<()> {
@@ -285,8 +317,8 @@ impl Engine {
         let slot = self.slot(id)?;
         let clip = Beat::read(path)?;
         self.drain_recording();
-        if slot == 1 && self.capture_pending {
-            return Err("Stop recording before replacing the Vocal clip".into());
+        if self.capture_pending == Some(slot) {
+            return Err("Stop recording before replacing this clip".into());
         }
         if let Some(active) = &self.active {
             let track = self.tracks[slot].as_ref().unwrap();
@@ -294,9 +326,6 @@ impl Engine {
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
         self.tracks[slot].as_mut().unwrap().clip = Some(clip);
-        if slot == 1 {
-            self.voice.clear();
-        }
         Ok(())
     }
 
@@ -323,8 +352,7 @@ impl Engine {
             |active| active.sample_rate,
         );
         let mut mixer = self.mixer(sample_rate);
-        let has_take = !self.voice.is_empty();
-        let len = mixer.len(has_take.then_some(self.voice.len()));
+        let len = mixer.len();
         if len == 0 {
             return Err("There is no audio to export".into());
         }
@@ -340,8 +368,7 @@ impl Engine {
         )?;
         let soloed = mixer.soloed();
         for index in 0..len {
-            let take = has_take.then(|| self.voice.get(index).copied().unwrap_or_default());
-            let mix = mixer.frame(index, take, soloed);
+            let mix = mixer.frame(index, None, soloed);
             for sample in [mix.0, mix.1] {
                 writer.write_sample((sample * 8_388_607.0).round() as i32)?;
             }
@@ -353,17 +380,31 @@ impl Engine {
     fn drain_recording(&mut self) {
         if let Some(active) = &mut self.active {
             while let Ok(sample) = active.recorded.pop() {
+                let Some(slot) = self.capture_pending else {
+                    continue;
+                };
                 match sample {
-                    Capture::Sample(sample) => self.voice.push(sample),
-                    Capture::Start => {
-                        self.voice.clear();
-                        self.tracks[1].as_mut().unwrap().clip = None;
+                    Capture::Sample(sample) => {
+                        if let Some(clip) = self.tracks[slot]
+                            .as_mut()
+                            .and_then(|track| track.clip.as_mut())
+                        {
+                            clip.samples.push((sample, sample));
+                        }
+                    }
+                    Capture::Start(id) => {
+                        let track = self.tracks[slot].as_mut().unwrap();
+                        debug_assert_eq!(track.id, id);
+                        track.clip = Some(Beat {
+                            samples: Vec::new(),
+                            sample_rate: active.sample_rate,
+                        });
                         self.recording_truncated = false;
                     }
-                    Capture::Stop => self.capture_pending = false,
+                    Capture::Stop => self.capture_pending = None,
                     Capture::Truncated => {
                         self.recording_truncated = true;
-                        self.capture_pending = false;
+                        self.capture_pending = None;
                     }
                 }
             }
@@ -412,11 +453,8 @@ impl Engine {
         let (recorded, take) = RingBuffer::new(capacity + 64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
         let (waveform, peaks) = triple_buffer::triple_buffer(&None);
-        let mut voice = vec![0.0; capacity];
-        voice[..self.voice.len()].copy_from_slice(&self.voice);
         let graph = Graph {
             tracks: self.mixer(sample_rate),
-            voice,
             control: commands,
             retired,
             input,
@@ -425,10 +463,9 @@ impl Engine {
             waveform: LiveWaveform::new(waveform, sample_rate),
             sample_rate,
             cursor: 0,
-            voice_len: self.voice.len(),
-            use_take: !self.voice.is_empty(),
             playing: false,
-            recording: false,
+            recording: None,
+            input_monitoring: self.input_monitoring,
             recording_truncated: self.recording_truncated,
         };
         let failed = Arc::new(AtomicBool::new(false));
@@ -600,6 +637,7 @@ mod tests {
                 engine.send_command(EngineCommand::AddTrack {
                     id,
                     name: format!("Track {raw_id}"),
+                    kind: TrackKind::Audio,
                 })?;
                 engine.send_command(EngineCommand::LoadClip(id, input.clone()))?;
             }
