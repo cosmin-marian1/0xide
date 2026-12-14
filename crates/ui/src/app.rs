@@ -9,7 +9,7 @@ use egui::{
     Vec2,
 };
 use shared::{
-    AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider, TrackId,
+    AiEngineerRequest, AiEngineerResponse, AuxBus, EngineCommand, MeterSnapshot, Provider, TrackId,
     TrackKind, VocalChainParams, WaveformPeaks, MAX_TRACKS,
 };
 
@@ -64,7 +64,8 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::SetTrackOrder(_, _)
             | EngineCommand::SetTrackDeviceEnabled(_, _)
             | EngineCommand::SetTrackKind(_, _)
-            | EngineCommand::SetInputMonitoring(_) => {}
+            | EngineCommand::SetInputMonitoring(_)
+            | EngineCommand::SetTrackSend(_, _, _) => {}
         }
         Ok(())
     }
@@ -166,6 +167,8 @@ struct TrackView {
     gain_db: f32,
     muted: bool,
     solo: bool,
+    reverb_send: f32,
+    delay_send: f32,
     clip_path: Option<PathBuf>,
     clip_dur_sec: f32,
     waveform: Vec<f32>,
@@ -189,6 +192,8 @@ impl TrackView {
             gain_db: 0.0,
             muted: false,
             solo: false,
+            reverb_send: 0.0,
+            delay_send: 0.0,
             clip_path: None,
             clip_dur_sec: 0.0,
             waveform: Vec::new(),
@@ -322,6 +327,20 @@ impl OxideApp {
     fn push_vocal_params(&mut self) {
         let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
         self.push_track_params(idx);
+    }
+
+    fn set_track_send(&mut self, idx: usize, bus: AuxBus, level: f32) {
+        let clamped = level.clamp(0.0, 1.0);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            match bus {
+                AuxBus::Reverb => track.reverb_send = clamped,
+                AuxBus::Delay => track.delay_send = clamped,
+            }
+            self.send_engine(
+                EngineCommand::SetTrackSend(TrackId(idx as u32), bus, clamped),
+                None,
+            );
+        }
     }
 
     fn sync_track_gains(&mut self) {
@@ -1276,6 +1295,7 @@ impl OxideApp {
 
     fn render_mixer_mode(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
         let mut gain_changed = false;
+        let mut send_changes: Vec<(usize, AuxBus, f32)> = Vec::new();
         let count = self.tracks.len();
         egui::ScrollArea::horizontal()
             .id_salt("mixer_strips_scroll")
@@ -1330,6 +1350,38 @@ impl OxideApp {
                                         }
                                         if ui.toggle_value(&mut track.solo, "S").changed() {
                                             gain_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        let mut rev_pct = track.reverb_send * 100.0;
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut rev_pct)
+                                                    .range(0.0..=100.0)
+                                                    .speed(1.0)
+                                                    .prefix("R ")
+                                                    .suffix("%")
+                                                    .max_decimals(0),
+                                            )
+                                            .on_hover_text("Reverb Aux Send (0–100%)")
+                                            .changed()
+                                        {
+                                            send_changes.push((idx, AuxBus::Reverb, rev_pct / 100.0));
+                                        }
+                                        let mut dly_pct = track.delay_send * 100.0;
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut dly_pct)
+                                                    .range(0.0..=100.0)
+                                                    .speed(1.0)
+                                                    .prefix("D ")
+                                                    .suffix("%")
+                                                    .max_decimals(0),
+                                            )
+                                            .on_hover_text("Delay Aux Send (0–100%)")
+                                            .changed()
+                                        {
+                                            send_changes.push((idx, AuxBus::Delay, dly_pct / 100.0));
                                         }
                                     });
                                 });
@@ -1455,6 +1507,9 @@ impl OxideApp {
             });
         if gain_changed {
             self.sync_track_gains();
+        }
+        for (idx, bus, level) in send_changes {
+            self.set_track_send(idx, bus, level);
         }
     }
 
@@ -2413,5 +2468,14 @@ mod tests {
         let mut clamped = p;
         AiMixer::sanitize_params(&mut clamped);
         assert_eq!(p, clamped);
+    }
+
+    #[test]
+    fn set_track_send_clamps_values() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.set_track_send(1, AuxBus::Reverb, 1.5);
+        app.set_track_send(1, AuxBus::Delay, -0.2);
+        assert_eq!(app.tracks[1].reverb_send, 1.0);
+        assert_eq!(app.tracks[1].delay_send, 0.0);
     }
 }
