@@ -147,10 +147,26 @@ impl ChainDevice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackKind {
+    Audio,
+    Vocal,
+}
+
+impl TrackKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "AUD",
+            Self::Vocal => "VOC",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TrackView {
     id: usize,
     name: String,
+    kind: TrackKind,
     enabled: bool,
     gain_db: f32,
     muted: bool,
@@ -165,9 +181,15 @@ struct TrackView {
 
 impl TrackView {
     fn new(id: usize, name: impl Into<String>) -> Self {
+        let kind = if id == 2 {
+            TrackKind::Vocal
+        } else {
+            TrackKind::Audio
+        };
         Self {
             id,
             name: name.into(),
+            kind,
             enabled: true,
             gain_db: 0.0,
             muted: false,
@@ -567,166 +589,227 @@ impl OxideApp {
             .map(|t| t.clip_dur_sec)
             .fold(0.0_f32, f32::max);
         let timeline_dur_sec = max_clip_dur.max(meters.playhead_sec + 10.0).max(30.0);
-        let min_lane_w = (ui.available_width() - 380.0).max(320.0);
+        const TRACK_HEADER_W: f32 = 340.0;
+        let min_lane_w = (ui.available_width() - TRACK_HEADER_W - 28.0).max(260.0);
         let lane_w = (timeline_dur_sec * px_per_sec).max(min_lane_w);
         let scroll_h = (ui.available_height() - 34.0).max(160.0);
 
-        egui::ScrollArea::both()
-            .id_salt("playlist_tracks_scroll")
+        egui::ScrollArea::vertical()
+            .id_salt("playlist_tracks_vscroll")
             .max_height(scroll_h)
             .show(ui, |ui| {
-                for idx in 0..track_count {
-                    let is_selected = self.selected_track == idx;
-                    let (peak_l, peak_r) = track_meter_peaks(meters, idx);
-                    let track = &mut self.tracks[idx];
-                    let row_fill = if is_selected {
-                        Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
-                    } else {
-                        theme::BG_PANEL
-                    };
-                    let row_stroke = if is_selected {
-                        Stroke::new(1.0_f32, theme::ACCENT_LILAC)
-                    } else {
-                        Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
-                    };
+                ui.horizontal_top(|ui| {
+                    // Left column: pinned track headers (never scroll horizontally)
+                    ui.vertical(|ui| {
+                        ui.set_min_width(TRACK_HEADER_W);
+                        ui.set_max_width(TRACK_HEADER_W);
+                        for idx in 0..track_count {
+                            let is_selected = self.selected_track == idx;
+                            let (peak_l, peak_r) = track_meter_peaks(meters, idx);
+                            let track = &mut self.tracks[idx];
+                            let row_fill = if is_selected {
+                                Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
+                            } else {
+                                theme::BG_PANEL
+                            };
+                            let row_stroke = if is_selected {
+                                Stroke::new(1.0_f32, theme::ACCENT_LILAC)
+                            } else {
+                                Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+                            };
 
-                    let frame_resp = Frame::new()
-                        .fill(row_fill)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(8, 6))
-                        .stroke(row_stroke)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                // Track header controls (strictly fixed width so all lanes align)
-                                const TRACK_HEADER_W: f32 = 264.0;
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(TRACK_HEADER_W, 44.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.set_min_width(TRACK_HEADER_W);
-                                        ui.set_max_width(TRACK_HEADER_W);
-                                        let en_label = if track.enabled { "●" } else { "○" };
-                                        let en_color = if track.enabled {
-                                            theme::METER_SAFE
-                                        } else {
-                                            theme::TEXT_SECONDARY
-                                        };
-                                        if ui
-                                            .button(RichText::new(en_label).color(en_color))
-                                            .on_hover_text("Activ / Inactiv")
-                                            .clicked()
-                                        {
-                                            track.enabled = !track.enabled;
-                                            toggled_enabled =
-                                                Some((TrackId(idx as u32), track.enabled));
-                                            gain_changed = true;
-                                        }
+                            let frame_resp = Frame::new()
+                                .fill(row_fill)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(6, 6))
+                                .stroke(row_stroke)
+                                .show(ui, |ui| {
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(TRACK_HEADER_W - 14.0, 44.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            let en_label = if track.enabled { "●" } else { "○" };
+                                            let en_color = if track.enabled {
+                                                theme::METER_SAFE
+                                            } else {
+                                                theme::TEXT_SECONDARY
+                                            };
+                                            if ui
+                                                .button(RichText::new(en_label).color(en_color))
+                                                .on_hover_text("Activ / Inactiv")
+                                                .clicked()
+                                            {
+                                                track.enabled = !track.enabled;
+                                                toggled_enabled =
+                                                    Some((TrackId(idx as u32), track.enabled));
+                                                gain_changed = true;
+                                            }
 
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(112.0, 24.0),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                ui.set_min_width(112.0);
-                                                ui.set_max_width(112.0);
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(&track.name)
-                                                                .strong()
-                                                                .color(if track.enabled {
-                                                                    theme::TEXT_PRIMARY
-                                                                } else {
-                                                                    theme::TEXT_SECONDARY
-                                                                }),
+                                            let kind_btn = egui::Button::new(
+                                                RichText::new(track.kind.label())
+                                                    .small()
+                                                    .strong()
+                                                    .color(if track.kind == TrackKind::Vocal {
+                                                        theme::ACCENT_LILAC
+                                                    } else {
+                                                        theme::TEXT_SECONDARY
+                                                    }),
+                                            );
+                                            if ui
+                                                .add(kind_btn)
+                                                .on_hover_text(
+                                                    "Tip track: Vocal (VOC) / Audio (AUD)",
+                                                )
+                                                .clicked()
+                                            {
+                                                track.kind = match track.kind {
+                                                    TrackKind::Audio => TrackKind::Vocal,
+                                                    TrackKind::Vocal => TrackKind::Audio,
+                                                };
+                                            }
+
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(92.0, 24.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.set_min_width(92.0);
+                                                    ui.set_max_width(92.0);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(&track.name)
+                                                                    .strong()
+                                                                    .color(if track.enabled {
+                                                                        theme::TEXT_PRIMARY
+                                                                    } else {
+                                                                        theme::TEXT_SECONDARY
+                                                                    }),
+                                                            )
+                                                            .selected(is_selected)
+                                                            .frame(is_selected)
+                                                            .truncate(),
                                                         )
-                                                        .selected(is_selected)
-                                                        .frame(is_selected)
-                                                        .truncate(),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.selected_track = idx;
-                                                }
-                                            },
-                                        );
+                                                        .clicked()
+                                                    {
+                                                        self.selected_track = idx;
+                                                    }
+                                                },
+                                            );
 
-                                        if ui.toggle_value(&mut track.muted, "M").changed() {
-                                            gain_changed = true;
-                                        }
-                                        if ui.toggle_value(&mut track.solo, "S").changed() {
-                                            gain_changed = true;
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut track.gain_db)
-                                                    .range(-48.0..=12.0)
-                                                    .speed(0.2)
-                                                    .suffix(" dB"),
-                                            )
-                                            .changed()
-                                        {
-                                            gain_changed = true;
-                                        }
-                                    },
-                                );
-
-                                // Timeline lane with waveform
-                                let (rect, lane_resp) = ui.allocate_exact_size(
-                                    Vec2::new(lane_w, 44.0),
-                                    Sense::click(),
-                                );
-                                if lane_resp.clicked() {
-                                    self.selected_track = idx;
-                                }
-                                timeline_x_range = Some((rect.left(), rect.right()));
-                                timeline_y_range = Some(match timeline_y_range {
-                                    Some((y0, y1)) => (y0.min(rect.top()), y1.max(rect.bottom())),
-                                    None => (rect.top(), rect.bottom()),
+                                            if ui.toggle_value(&mut track.muted, "M").changed() {
+                                                gain_changed = true;
+                                            }
+                                            if ui.toggle_value(&mut track.solo, "S").changed() {
+                                                gain_changed = true;
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut track.gain_db)
+                                                        .range(-48.0..=12.0)
+                                                        .speed(0.2)
+                                                        .suffix("dB"),
+                                                )
+                                                .changed()
+                                            {
+                                                gain_changed = true;
+                                            }
+                                            render_stereo_meter(ui, peak_l, peak_r);
+                                        },
+                                    );
                                 });
-                                paint_timeline_lane(
-                                    ui,
-                                    rect,
-                                    track,
-                                    meters.playhead_sec,
-                                    self.timeline_zoom,
-                                    idx == 1 && meters.is_recording,
-                                );
+                            if frame_resp.response.clicked() {
+                                self.selected_track = idx;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
 
-                                // Stereo peak meter
-                                render_stereo_meter(ui, peak_l, peak_r);
+                    // Right column: horizontal-only ScrollArea for inner timeline lanes + playhead
+                    egui::ScrollArea::horizontal()
+                        .id_salt("playlist_lanes_hscroll")
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                for idx in 0..track_count {
+                                    let is_selected = self.selected_track == idx;
+                                    let track = &self.tracks[idx];
+                                    let row_fill = if is_selected {
+                                        Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
+                                    } else {
+                                        theme::BG_PANEL
+                                    };
+                                    let row_stroke = if is_selected {
+                                        Stroke::new(1.0_f32, theme::ACCENT_LILAC)
+                                    } else {
+                                        Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+                                    };
+
+                                    Frame::new()
+                                        .fill(row_fill)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(6, 6))
+                                        .stroke(row_stroke)
+                                        .show(ui, |ui| {
+                                            let (rect, lane_resp) = ui.allocate_exact_size(
+                                                Vec2::new(lane_w, 44.0),
+                                                Sense::click(),
+                                            );
+                                            if lane_resp.clicked() {
+                                                self.selected_track = idx;
+                                            }
+                                            timeline_x_range = Some((rect.left(), rect.right()));
+                                            timeline_y_range = Some(match timeline_y_range {
+                                                Some((y0, y1)) => {
+                                                    (y0.min(rect.top()), y1.max(rect.bottom()))
+                                                }
+                                                None => (rect.top(), rect.bottom()),
+                                            });
+                                            paint_timeline_lane(
+                                                ui,
+                                                rect,
+                                                track,
+                                                meters.playhead_sec,
+                                                self.timeline_zoom,
+                                                meters.is_recording
+                                                    && track.kind == TrackKind::Vocal
+                                                    && idx == self.selected_track,
+                                            );
+                                        });
+                                    ui.add_space(4.0);
+                                }
+
+                                // Global FL Studio-style vertical playhead line across all track lanes
+                                if let (Some((x0, x1)), Some((y0, y1))) =
+                                    (timeline_x_range, timeline_y_range)
+                                {
+                                    let ph_x =
+                                        (x0 + meters.playhead_sec * px_per_sec).clamp(x0, x1);
+                                    let painter = ui.painter();
+                                    painter.line_segment(
+                                        [Pos2::new(ph_x, y0 - 4.0), Pos2::new(ph_x, y1)],
+                                        Stroke::new(2.0_f32, theme::METER_SAFE),
+                                    );
+                                    painter.add(Shape::convex_polygon(
+                                        vec![
+                                            Pos2::new(ph_x - 5.0, y0 - 8.0),
+                                            Pos2::new(ph_x + 5.0, y0 - 8.0),
+                                            Pos2::new(ph_x, y0 - 1.0),
+                                        ],
+                                        theme::METER_SAFE,
+                                        Stroke::NONE,
+                                    ));
+                                    if meters.is_playing {
+                                        ui.scroll_to_rect(
+                                            Rect::from_center_size(
+                                                Pos2::new(ph_x, y0),
+                                                Vec2::new(80.0, 20.0),
+                                            ),
+                                            None,
+                                        );
+                                    }
+                                }
                             });
                         });
-
-                    if frame_resp.response.clicked() {
-                        self.selected_track = idx;
-                    }
-                    ui.add_space(4.0);
-                }
-
-                // Global FL Studio-style vertical playhead line across all track lanes (synced to px_per_sec)
-                if let (Some((x0, x1)), Some((y0, y1))) = (timeline_x_range, timeline_y_range) {
-                    let ph_x = (x0 + meters.playhead_sec * px_per_sec).clamp(x0, x1);
-                    let painter = ui.painter();
-                    painter.line_segment(
-                        [Pos2::new(ph_x, y0 - 4.0), Pos2::new(ph_x, y1)],
-                        Stroke::new(2.0_f32, theme::METER_SAFE),
-                    );
-                    painter.add(Shape::convex_polygon(
-                        vec![
-                            Pos2::new(ph_x - 5.0, y0 - 8.0),
-                            Pos2::new(ph_x + 5.0, y0 - 8.0),
-                            Pos2::new(ph_x, y0 - 1.0),
-                        ],
-                        theme::METER_SAFE,
-                        Stroke::NONE,
-                    ));
-                    if meters.is_playing {
-                        ui.scroll_to_rect(
-                            Rect::from_center_size(Pos2::new(ph_x, y0), Vec2::new(80.0, 20.0)),
-                            None,
-                        );
-                    }
-                }
+                });
             });
 
         ui.add_space(4.0);
