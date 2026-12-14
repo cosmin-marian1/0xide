@@ -96,8 +96,9 @@ impl FileBrowser {
     }
 
     /// Renders the sidebar browser and returns a WAV path if the user clicked an audio file.
-    pub fn ui(&mut self, ui: &mut Ui) -> Option<PathBuf> {
+    pub fn ui(&mut self, ui: &mut Ui, open: &mut bool) -> Option<PathBuf> {
         let mut selected_audio = None;
+        ui.set_max_width(ui.available_width());
 
         ui.horizontal(|ui| {
             ui.label(
@@ -106,6 +107,13 @@ impl FileBrowser {
                     .color(theme::ACCENT_LILAC),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Închide Project Files")
+                    .clicked()
+                {
+                    *open = false;
+                }
                 if ui
                     .small_button("Reveal")
                     .on_hover_text("Deschide în file manager (xdg-open)")
@@ -133,7 +141,7 @@ impl FileBrowser {
         ui.horizontal(|ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.dir_input)
-                    .desired_width(ui.available_width() - 48.0)
+                    .desired_width((ui.available_width() - 52.0).max(80.0))
                     .hint_text("/cale/director"),
             );
             if ui.small_button("Open").clicked()

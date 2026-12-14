@@ -164,6 +164,8 @@ pub struct OxideApp {
     bottom_mode: BottomMode,
     chain_order: [ChainDevice; 5],
     selected_device: ChainDevice,
+    active_plugins: Vec<ChainDevice>,
+    open_plugin_windows: Vec<ChainDevice>,
     browser: FileBrowser,
     params: VocalChainParams,
     selected_eq_band: usize,
@@ -203,6 +205,16 @@ impl OxideApp {
                 ChainDevice::Comp,
             ],
             selected_device: ChainDevice::Eq,
+            active_plugins: vec![
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+                ChainDevice::Sat,
+                ChainDevice::Limiter,
+            ],
+            open_plugin_windows: Vec::new(),
             browser: FileBrowser::default(),
             params: dsp::vocal(),
             selected_eq_band: 0,
@@ -487,6 +499,8 @@ impl OxideApp {
 
         let mut gain_changed = false;
         let mut toggled_enabled: Option<(TrackId, bool)> = None;
+        let mut timeline_x_range: Option<(f32, f32)> = None;
+        let mut timeline_y_range: Option<(f32, f32)> = None;
         let track_count = self.tracks.len();
         let scroll_h = (ui.available_height() - 34.0).max(160.0);
 
@@ -520,11 +534,14 @@ impl OxideApp {
                         .stroke(row_stroke)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                // Track header controls (fixed width)
+                                // Track header controls (strictly fixed width so all lanes align)
+                                const TRACK_HEADER_W: f32 = 264.0;
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(235.0, 44.0),
+                                    Vec2::new(TRACK_HEADER_W, 44.0),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
+                                        ui.set_min_width(TRACK_HEADER_W);
+                                        ui.set_max_width(TRACK_HEADER_W);
                                         let en_label = if track.enabled { "●" } else { "○" };
                                         let en_color = if track.enabled {
                                             theme::METER_SAFE
@@ -542,21 +559,33 @@ impl OxideApp {
                                             gain_changed = true;
                                         }
 
-                                        if ui
-                                            .selectable_label(
-                                                is_selected,
-                                                RichText::new(&track.name)
-                                                    .strong()
-                                                    .color(if track.enabled {
-                                                        theme::TEXT_PRIMARY
-                                                    } else {
-                                                        theme::TEXT_SECONDARY
-                                                    }),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.selected_track = idx;
-                                        }
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(112.0, 24.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.set_min_width(112.0);
+                                                ui.set_max_width(112.0);
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(&track.name)
+                                                                .strong()
+                                                                .color(if track.enabled {
+                                                                    theme::TEXT_PRIMARY
+                                                                } else {
+                                                                    theme::TEXT_SECONDARY
+                                                                }),
+                                                        )
+                                                        .selected(is_selected)
+                                                        .frame(is_selected)
+                                                        .truncate(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.selected_track = idx;
+                                                }
+                                            },
+                                        );
 
                                         if ui.toggle_value(&mut track.muted, "M").changed() {
                                             gain_changed = true;
@@ -578,7 +607,7 @@ impl OxideApp {
                                     },
                                 );
 
-                                // Timeline lane with waveform + playhead
+                                // Timeline lane with waveform
                                 let lane_w = (ui.available_width() - 88.0).max(160.0);
                                 let (rect, lane_resp) = ui.allocate_exact_size(
                                     Vec2::new(lane_w, 44.0),
@@ -587,6 +616,11 @@ impl OxideApp {
                                 if lane_resp.clicked() {
                                     self.selected_track = idx;
                                 }
+                                timeline_x_range = Some((rect.left(), rect.right()));
+                                timeline_y_range = Some(match timeline_y_range {
+                                    Some((y0, y1)) => (y0.min(rect.top()), y1.max(rect.bottom())),
+                                    None => (rect.top(), rect.bottom()),
+                                });
                                 paint_timeline_lane(
                                     ui,
                                     rect,
@@ -607,6 +641,26 @@ impl OxideApp {
                     ui.add_space(4.0);
                 }
             });
+
+        // Global FL Studio-style vertical playhead line across all track lanes
+        if let (Some((x0, x1)), Some((y0, y1))) = (timeline_x_range, timeline_y_range) {
+            let px_per_sec = 48.0 * self.timeline_zoom;
+            let ph_x = x0 + (meters.playhead_sec * px_per_sec) % (x1 - x0).max(1.0);
+            let painter = ui.painter();
+            painter.line_segment(
+                [Pos2::new(ph_x, y0 - 4.0), Pos2::new(ph_x, y1)],
+                Stroke::new(2.0_f32, theme::METER_SAFE),
+            );
+            painter.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(ph_x - 5.0, y0 - 8.0),
+                    Pos2::new(ph_x + 5.0, y0 - 8.0),
+                    Pos2::new(ph_x, y0 - 1.0),
+                ],
+                theme::METER_SAFE,
+                Stroke::NONE,
+            ));
+        }
 
         ui.add_space(4.0);
         if ui.button("+ Add Track").clicked() {
@@ -705,7 +759,8 @@ impl OxideApp {
             .id_salt("chain_slots_strip")
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (idx, &dev) in self.chain_order.iter().enumerate() {
+                    let chain_order = self.chain_order;
+                    for (idx, dev) in chain_order.into_iter().enumerate() {
                         let selected = self.selected_device == dev;
                         let frame = Frame::new()
                             .fill(if selected {
@@ -739,6 +794,13 @@ impl OxideApp {
                                 {
                                     self.selected_device = dev;
                                 }
+                                if ui
+                                    .small_button("↗")
+                                    .on_hover_text("Deschide plugin în fereastră pop-up")
+                                    .clicked()
+                                {
+                                    self.open_plugin_popup(dev);
+                                }
                                 if dev.is_reorderable()
                                     && idx + 1 < self.chain_order.len()
                                     && ui.small_button("›").clicked()
@@ -756,6 +818,13 @@ impl OxideApp {
                             .clicked()
                         {
                             self.selected_device = fixed;
+                        }
+                        if ui
+                            .small_button("↗")
+                            .on_hover_text("Deschide plugin în fereastră pop-up")
+                            .clicked()
+                        {
+                            self.open_plugin_popup(fixed);
                         }
                     }
                 });
@@ -966,11 +1035,240 @@ impl OxideApp {
                                 });
                             });
                     }
+
+                    ui.separator();
+
+                    // Plugin slots rack for the selected track (click to open floating pop-up)
+                    Frame::new()
+                        .fill(theme::BG_WIDGET)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(8))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM))
+                        .show(ui, |ui| {
+                            ui.set_min_width(190.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Plugin Slots")
+                                            .strong()
+                                            .color(theme::ACCENT_LILAC),
+                                    );
+                                    ui.menu_button("+ Add", |ui| {
+                                        for dev in [
+                                            ChainDevice::Hpf,
+                                            ChainDevice::Gate,
+                                            ChainDevice::Eq,
+                                            ChainDevice::DeEsser,
+                                            ChainDevice::Comp,
+                                            ChainDevice::Sat,
+                                            ChainDevice::Limiter,
+                                        ] {
+                                            if !self.active_plugins.contains(&dev)
+                                                && ui.button(dev.label()).clicked()
+                                            {
+                                                self.active_plugins.push(dev);
+                                                self.open_plugin_popup(dev);
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                let mut remove_idx = None;
+                                let plugins = self.active_plugins.clone();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("mixer_plugin_slots")
+                                    .max_height(115.0)
+                                    .show(ui, |ui| {
+                                        for (slot_idx, dev) in plugins.into_iter().enumerate() {
+                                            let is_open = self.open_plugin_windows.contains(&dev);
+                                            ui.horizontal(|ui| {
+                                                let btn = egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{}. {}",
+                                                        slot_idx + 1,
+                                                        dev.label()
+                                                    ))
+                                                    .color(if is_open {
+                                                        theme::ACCENT_LILAC
+                                                    } else {
+                                                        theme::TEXT_PRIMARY
+                                                    }),
+                                                )
+                                                .min_size(Vec2::new(135.0, 22.0));
+                                                if ui
+                                                    .add(btn)
+                                                    .on_hover_text("Click pentru pop-up plugin")
+                                                    .clicked()
+                                                {
+                                                    self.open_plugin_popup(dev);
+                                                }
+                                                if ui
+                                                    .small_button("✕")
+                                                    .on_hover_text("Scoate plugin din slot")
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(slot_idx);
+                                                }
+                                            });
+                                        }
+                                    });
+                                if let Some(idx) = remove_idx {
+                                    let removed = self.active_plugins.remove(idx);
+                                    self.open_plugin_windows.retain(|&d| d != removed);
+                                }
+                            });
+                        });
                 });
             });
         if gain_changed {
             self.sync_track_gains();
         }
+    }
+
+    fn open_plugin_popup(&mut self, dev: ChainDevice) {
+        if !self.open_plugin_windows.contains(&dev) {
+            self.open_plugin_windows.push(dev);
+        }
+        self.selected_device = dev;
+    }
+
+    fn render_plugin_popups(&mut self, ctx: &egui::Context) -> bool {
+        let mut any_changed = false;
+        let open_list = self.open_plugin_windows.clone();
+        let mut to_close = Vec::new();
+        for dev in open_list {
+            let mut open = true;
+            egui::Window::new(format!("Plugin — {}", dev.label()))
+                .id(egui::Id::new(("plugin_popup", dev as usize)))
+                .open(&mut open)
+                .resizable(true)
+                .default_width(420.0)
+                .show(ctx, |ui| {
+                    any_changed |= self.render_device_controls(ui, dev);
+                });
+            if !open {
+                to_close.push(dev);
+            }
+        }
+        if !to_close.is_empty() {
+            self.open_plugin_windows
+                .retain(|d| !to_close.contains(d));
+        }
+        any_changed
+    }
+
+    fn render_device_controls(&mut self, ui: &mut Ui, dev: ChainDevice) -> bool {
+        let mut changed = false;
+        match dev {
+            ChainDevice::Hpf => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.hpf_hz, 20.0..=250.0)
+                            .logarithmic(true)
+                            .text("HPF Cutoff (Hz)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Gate => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.gate_thresh_db, -80.0..=-10.0)
+                            .text("Threshold (dB)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Eq => {
+                changed |= render_eq_curve(ui, &mut self.params, &mut self.selected_eq_band);
+                ui.horizontal(|ui| {
+                    for idx in 0..self.params.eq_bands.len() {
+                        if ui
+                            .selectable_label(self.selected_eq_band == idx, format!("B{}", idx + 1))
+                            .clicked()
+                        {
+                            self.selected_eq_band = idx;
+                        }
+                    }
+                });
+                let band = &mut self.params.eq_bands[self.selected_eq_band];
+                changed |= ui.checkbox(&mut band.enabled, "Enabled").changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut band.freq_hz, 20.0..=20_000.0)
+                            .logarithmic(true)
+                            .text("Freq (Hz)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut band.gain_db, -18.0..=18.0).text("Gain (dB)"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut band.q, 0.3..=10.0).text("Q"))
+                    .changed();
+            }
+            ChainDevice::DeEsser => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.deess_freq_hz, 4_000.0..=10_000.0)
+                            .text("Freq (Hz)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.deess_thresh_db, -40.0..=0.0)
+                            .text("Threshold (dB)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Comp => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.comp_thresh_db, -40.0..=0.0)
+                            .text("Threshold (dB)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.params.comp_ratio, 1.0..=12.0).text("Ratio"))
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.comp_attack_ms, 0.5..=80.0)
+                            .text("Attack (ms)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.comp_release_ms, 20.0..=500.0)
+                            .text("Release (ms)"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.comp_makeup_db, -6.0..=18.0)
+                            .text("Makeup (dB)"),
+                    )
+                    .changed();
+            }
+            ChainDevice::Sat => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.sat_drive, 0.0..=1.0).text("Drive"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.params.sat_mix, 0.0..=1.0).text("Mix"))
+                    .changed();
+            }
+            ChainDevice::Limiter => {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.params.limiter_ceiling_db, -6.0..=-0.1)
+                            .text("True-Peak Ceiling (dB)"),
+                    )
+                    .changed();
+            }
+        }
+        changed
     }
 
     fn render_ai_panel(&mut self, ui: &mut Ui) {
@@ -1138,10 +1436,12 @@ impl eframe::App for OxideApp {
 
         if self.sidebar_open {
             let mut chosen_audio = None;
+            let mut open = self.sidebar_open;
             egui::SidePanel::left("file_browser")
                 .resizable(true)
                 .default_width(250.0)
                 .min_width(190.0)
+                .max_width(320.0)
                 .frame(
                     Frame::new()
                         .fill(theme::BG_PANEL)
@@ -1149,8 +1449,9 @@ impl eframe::App for OxideApp {
                         .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
                 )
                 .show(ctx, |ui| {
-                    chosen_audio = self.browser.ui(ui);
+                    chosen_audio = self.browser.ui(ui, &mut open);
                 });
+            self.sidebar_open = open;
             if let Some(path) = chosen_audio {
                 self.load_wav_into_track(self.selected_track, path);
             }
@@ -1183,6 +1484,10 @@ impl eframe::App for OxideApp {
                 self.render_playlist(ui, meters);
             });
 
+        if self.render_plugin_popups(ctx) {
+            self.push_vocal_params();
+        }
+
         if meters.is_playing || self.ai_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -1209,7 +1514,7 @@ fn paint_timeline_lane(
     ui: &Ui,
     rect: Rect,
     track: &TrackView,
-    playhead_sec: f32,
+    _playhead_sec: f32,
     zoom: f32,
     is_recording_here: bool,
 ) {
@@ -1257,14 +1562,6 @@ fn paint_timeline_lane(
             );
         }
     }
-
-    // Playhead vertical line
-    let px_per_sec = 48.0 * zoom;
-    let ph_x = rect.left() + (playhead_sec * px_per_sec) % rect.width().max(1.0);
-    painter.line_segment(
-        [Pos2::new(ph_x, rect.top()), Pos2::new(ph_x, rect.bottom())],
-        Stroke::new(1.5_f32, theme::METER_SAFE),
-    );
 }
 
 fn render_stereo_meter(ui: &mut Ui, peak_l: f32, peak_r: f32) {
