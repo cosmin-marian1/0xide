@@ -14,7 +14,6 @@ pub(crate) enum Control {
     StopRecord,
     Replace(usize, Option<Box<RenderTrack>>),
     Settings(usize, Settings),
-    ChainOrder([Device; 5]),
 }
 
 pub(crate) enum Capture {
@@ -27,6 +26,8 @@ pub(crate) enum Capture {
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) params: VocalChainParams,
+    pub(crate) order: [Device; 5],
+    pub(crate) device_enabled: [bool; 7],
     pub(crate) gain: f32,
     pub(crate) enabled: bool,
     pub(crate) mute: bool,
@@ -40,6 +41,8 @@ impl Default for Settings {
                 bypass: true,
                 ..VocalChainParams::default()
             },
+            order: DEFAULT_ORDER,
+            device_enabled: [true; 7],
             gain: 1.0,
             enabled: true,
             mute: false,
@@ -60,7 +63,8 @@ impl RenderTrack {
     pub(crate) fn new(id: TrackId, frames: Vec<Frame>, settings: Settings, rate: u32) -> Self {
         let mut chain = VocalChain::new(rate as f32);
         chain.set_params(&settings.params);
-        chain.set_order(&DEFAULT_ORDER);
+        chain.set_order(&settings.order);
+        chain.set_device_mask(settings.device_enabled);
         Self {
             id,
             frames,
@@ -284,12 +288,13 @@ impl Graph {
                         if track.settings.params != settings.params {
                             track.chain.set_params(&settings.params);
                         }
+                        if track.settings.order != settings.order {
+                            track.chain.set_order(&settings.order);
+                        }
+                        if track.settings.device_enabled != settings.device_enabled {
+                            track.chain.set_device_mask(settings.device_enabled);
+                        }
                         track.settings = settings;
-                    }
-                }
-                Control::ChainOrder(order) => {
-                    if let Some(track) = &mut self.tracks.tracks[1] {
-                        track.chain.set_order(&order);
                     }
                 }
             }
@@ -449,7 +454,15 @@ mod tests {
 
         let mut order = dsp::DEFAULT_ORDER;
         order.swap(0, 1);
-        assert!(commands.push(Control::ChainOrder(order)).is_ok());
+        assert!(commands
+            .push(Control::Settings(
+                1,
+                Settings {
+                    order,
+                    ..Settings::default()
+                }
+            ))
+            .is_ok());
         assert!(commands.push(Control::StartRecord).is_ok());
         graph.render(&mut [0.0_f32; 10], 2);
         assert_eq!(
