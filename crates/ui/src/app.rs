@@ -159,6 +159,7 @@ struct TrackView {
     clip_dur_sec: f32,
     waveform: Vec<f32>,
     params: VocalChainParams,
+    chain_order: [ChainDevice; 5],
     active_plugins: Vec<ChainDevice>,
 }
 
@@ -175,6 +176,13 @@ impl TrackView {
             clip_dur_sec: 0.0,
             waveform: Vec::new(),
             params: if id == 2 { dsp::vocal() } else { dsp::neutral() },
+            chain_order: [
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+            ],
             active_plugins: vec![
                 ChainDevice::Hpf,
                 ChainDevice::Gate,
@@ -199,7 +207,6 @@ pub struct OxideApp {
     ai_drawer_open: bool,
     rack_open: bool,
     bottom_mode: BottomMode,
-    chain_order: [ChainDevice; 5],
     selected_device: ChainDevice,
     open_plugin_windows: Vec<ChainDevice>,
     browser: FileBrowser,
@@ -230,13 +237,6 @@ impl OxideApp {
             ai_drawer_open: false,
             rack_open: true,
             bottom_mode: BottomMode::Chain,
-            chain_order: [
-                ChainDevice::Hpf,
-                ChainDevice::Gate,
-                ChainDevice::Eq,
-                ChainDevice::DeEsser,
-                ChainDevice::Comp,
-            ],
             selected_device: ChainDevice::Eq,
             open_plugin_windows: Vec::new(),
             browser: FileBrowser::default(),
@@ -720,6 +720,12 @@ impl OxideApp {
                         theme::METER_SAFE,
                         Stroke::NONE,
                     ));
+                    if meters.is_playing {
+                        ui.scroll_to_rect(
+                            Rect::from_center_size(Pos2::new(ph_x, y0), Vec2::new(80.0, 20.0)),
+                            None,
+                        );
+                    }
                 }
             });
 
@@ -825,7 +831,8 @@ impl OxideApp {
             .id_salt("chain_slots_strip")
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let chain_order = self.chain_order;
+                    let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+                    let chain_order = self.tracks[sel_idx].chain_order;
                     for (idx, dev) in chain_order.into_iter().enumerate() {
                         let selected = self.selected_device == dev;
                         let frame = Frame::new()
@@ -868,7 +875,7 @@ impl OxideApp {
                                     self.open_plugin_popup(dev);
                                 }
                                 if dev.is_reorderable()
-                                    && idx + 1 < self.chain_order.len()
+                                    && idx + 1 < chain_order.len()
                                     && ui.small_button("›").clicked()
                                 {
                                     swap = Some((idx, idx + 1));
@@ -897,14 +904,15 @@ impl OxideApp {
             });
 
         if let Some((a, b)) = swap {
-            self.chain_order.swap(a, b);
             let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-            let order_ids = self.chain_order.map(|d| d.mask_index() as u8);
+            self.tracks[sel_idx].chain_order.swap(a, b);
+            let order = self.tracks[sel_idx].chain_order;
+            let order_ids = order.map(|d| d.mask_index() as u8);
             self.send_engine(
                 EngineCommand::SetTrackOrder(TrackId(sel_idx as u32), order_ids),
                 Some(format!(
                     "Ordine lanț: {}",
-                    self.chain_order.map(ChainDevice::label).join(" → ")
+                    order.map(ChainDevice::label).join(" → ")
                 )),
             );
         }
