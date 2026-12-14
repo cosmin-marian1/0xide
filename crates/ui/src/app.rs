@@ -9,7 +9,7 @@ use egui::{
 };
 use shared::{
     AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider, TrackId,
-    TrackKind, VocalChainParams, WaveformPeaks,
+    TrackKind, VocalChainParams, WaveformPeaks, MAX_TRACKS,
 };
 
 use crate::browser::FileBrowser;
@@ -224,8 +224,8 @@ pub struct OxideApp {
     ai_drawer_open: bool,
     rack_open: bool,
     bottom_mode: BottomMode,
-    selected_device: ChainDevice,
-    open_plugin_windows: Vec<ChainDevice>,
+    selected_device: (TrackId, ChainDevice),
+    open_plugin_windows: Vec<(TrackId, ChainDevice)>,
     browser: FileBrowser,
     selected_eq_band: usize,
     provider: Provider,
@@ -255,7 +255,7 @@ impl OxideApp {
             ai_drawer_open: false,
             rack_open: true,
             bottom_mode: BottomMode::Chain,
-            selected_device: ChainDevice::Eq,
+            selected_device: (TrackId(1), ChainDevice::Eq),
             open_plugin_windows: Vec::new(),
             browser: FileBrowser::default(),
             selected_eq_band: 0,
@@ -297,19 +297,25 @@ impl OxideApp {
         &mut self.tracks[idx].params
     }
 
-    fn push_vocal_params(&mut self) {
-        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-        let mut p = self.current_params();
+    fn push_track_params(&mut self, idx: usize) {
+        let Some(track) = self.tracks.get_mut(idx) else {
+            return;
+        };
+        let mut p = track.params;
         AiMixer::sanitize_params(&mut p);
-        *self.current_params_mut() = p;
+        track.params = p;
         self.send_engine(EngineCommand::SetTrackParams(TrackId(idx as u32), p), None);
         if idx == 1 {
             self.send_engine(EngineCommand::UpdateVocalParams(p), None);
         }
     }
 
+    fn push_vocal_params(&mut self) {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        self.push_track_params(idx);
+    }
+
     fn sync_track_gains(&mut self) {
-        let any_solo = self.tracks.iter().any(|t| t.solo);
         let cmds: Vec<EngineCommand> = self
             .tracks
             .iter()
@@ -325,14 +331,6 @@ impl OxideApp {
             .collect();
         for cmd in cmds {
             self.send_engine(cmd, None);
-        }
-        if let Some(beat) = self.tracks.first() {
-            let db = effective_track_db(beat, any_solo);
-            self.send_engine(EngineCommand::SetBeatGainDb(db), None);
-        }
-        if let Some(vocal) = self.tracks.get(1) {
-            let db = effective_track_db(vocal, any_solo);
-            self.send_engine(EngineCommand::SetVocalGainDb(db), None);
         }
     }
 
@@ -859,7 +857,13 @@ impl OxideApp {
             });
 
         ui.add_space(4.0);
-        if ui.button("+ Add Track").clicked() {
+        let can_add = self.tracks.len() < MAX_TRACKS;
+        if ui
+            .add_enabled(can_add, egui::Button::new("+ Add Track"))
+            .on_disabled_hover_text(format!("Limită maximă de {MAX_TRACKS} track-uri atinsă"))
+            .clicked()
+            && can_add
+        {
             let track_idx = self.tracks.len();
             let next_id = track_idx + 1;
             let name = format!("Track {next_id}");
@@ -966,9 +970,10 @@ impl OxideApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+                    let sel_tid = TrackId(sel_idx as u32);
                     let chain_order = self.tracks[sel_idx].chain_order;
                     for (idx, dev) in chain_order.into_iter().enumerate() {
-                        let selected = self.selected_device == dev;
+                        let selected = self.selected_device == (sel_tid, dev);
                         let frame = Frame::new()
                             .fill(if selected {
                                 theme::ACCENT_LILAC_DIM.gamma_multiply(0.55)
@@ -999,14 +1004,14 @@ impl OxideApp {
                                     )
                                     .clicked()
                                 {
-                                    self.selected_device = dev;
+                                    self.selected_device = (sel_tid, dev);
                                 }
                                 if ui
                                     .small_button("↗")
                                     .on_hover_text("Deschide plugin în fereastră pop-up")
                                     .clicked()
                                 {
-                                    self.open_plugin_popup(dev);
+                                    self.open_plugin_popup(sel_tid, dev);
                                 }
                                 if dev.is_reorderable()
                                     && idx + 1 < chain_order.len()
@@ -1019,19 +1024,19 @@ impl OxideApp {
                     }
                     ui.separator();
                     for fixed in [ChainDevice::Sat, ChainDevice::Limiter] {
-                        let selected = self.selected_device == fixed;
+                        let selected = self.selected_device == (sel_tid, fixed);
                         if ui
                             .selectable_label(selected, RichText::new(fixed.label()).strong())
                             .clicked()
                         {
-                            self.selected_device = fixed;
+                            self.selected_device = (sel_tid, fixed);
                         }
                         if ui
                             .small_button("↗")
                             .on_hover_text("Deschide plugin în fereastră pop-up")
                             .clicked()
                         {
-                            self.open_plugin_popup(fixed);
+                            self.open_plugin_popup(sel_tid, fixed);
                         }
                     }
                 });
@@ -1054,9 +1059,15 @@ impl OxideApp {
         ui.add_space(6.0);
 
         // Focused single-device editor (per-track params)
-        let dev = self.selected_device;
+        let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        let sel_tid = TrackId(sel_idx as u32);
+        let dev = if self.selected_device.0 == sel_tid {
+            self.selected_device.1
+        } else {
+            ChainDevice::Eq
+        };
         let _ = meters;
-        changed |= self.render_device_controls(ui, dev);
+        changed |= self.render_device_controls(ui, sel_idx, dev);
 
         changed
     }
@@ -1167,7 +1178,10 @@ impl OxideApp {
                                                     ),
                                                     None,
                                                 );
-                                                self.open_plugin_popup(dev);
+                                                self.open_plugin_popup(
+                                                    TrackId(sel_idx as u32),
+                                                    dev,
+                                                );
                                                 ui.close_menu();
                                             }
                                         }
@@ -1177,13 +1191,15 @@ impl OxideApp {
                                 let mut remove_idx = None;
                                 let sel_idx =
                                     self.selected_track.min(self.tracks.len().saturating_sub(1));
+                                let sel_tid = TrackId(sel_idx as u32);
                                 let plugins = self.tracks[sel_idx].active_plugins.clone();
                                 egui::ScrollArea::vertical()
                                     .id_salt("mixer_plugin_slots")
                                     .max_height(115.0)
                                     .show(ui, |ui| {
                                         for (slot_idx, dev) in plugins.into_iter().enumerate() {
-                                            let is_open = self.open_plugin_windows.contains(&dev);
+                                            let is_open =
+                                                self.open_plugin_windows.contains(&(sel_tid, dev));
                                             ui.horizontal(|ui| {
                                                 let btn = egui::Button::new(
                                                     RichText::new(format!(
@@ -1203,7 +1219,7 @@ impl OxideApp {
                                                     .on_hover_text("Click pentru pop-up plugin")
                                                     .clicked()
                                                 {
-                                                    self.open_plugin_popup(dev);
+                                                    self.open_plugin_popup(sel_tid, dev);
                                                 }
                                                 if ui
                                                     .small_button("✕")
@@ -1217,7 +1233,8 @@ impl OxideApp {
                                     });
                                 if let Some(idx) = remove_idx {
                                     let removed = self.tracks[sel_idx].active_plugins.remove(idx);
-                                    self.open_plugin_windows.retain(|&d| d != removed);
+                                    self.open_plugin_windows
+                                        .retain(|&key| key != (sel_tid, removed));
                                     let mut mask = [false; 7];
                                     for d in &self.tracks[sel_idx].active_plugins {
                                         mask[d.mask_index()] = true;
@@ -1239,42 +1256,54 @@ impl OxideApp {
         }
     }
 
-    fn open_plugin_popup(&mut self, dev: ChainDevice) {
-        if !self.open_plugin_windows.contains(&dev) {
-            self.open_plugin_windows.push(dev);
+    fn open_plugin_popup(&mut self, tid: TrackId, dev: ChainDevice) {
+        let key = (tid, dev);
+        if !self.open_plugin_windows.contains(&key) {
+            self.open_plugin_windows.push(key);
         }
-        self.selected_device = dev;
+        self.selected_device = key;
     }
 
-    fn render_plugin_popups(&mut self, ctx: &egui::Context) -> bool {
-        let mut any_changed = false;
+    fn render_plugin_popups(&mut self, ctx: &egui::Context) {
         let open_list = self.open_plugin_windows.clone();
         let mut to_close = Vec::new();
-        for dev in open_list {
+        let mut changed_tracks = Vec::new();
+        for (tid, dev) in open_list {
+            let track_idx = tid.0 as usize;
+            let Some(track_name) = self.tracks.get(track_idx).map(|t| t.name.clone()) else {
+                to_close.push((tid, dev));
+                continue;
+            };
             let mut open = true;
-            egui::Window::new(format!("Plugin — {}", dev.label()))
-                .id(egui::Id::new(("plugin_popup", dev as usize)))
+            let mut changed = false;
+            egui::Window::new(format!("{track_name} — {}", dev.label()))
+                .id(egui::Id::new(("plugin_popup", tid.0, dev as usize)))
                 .open(&mut open)
                 .resizable(true)
                 .default_width(420.0)
                 .show(ctx, |ui| {
-                    any_changed |= self.render_device_controls(ui, dev);
+                    changed |= self.render_device_controls(ui, track_idx, dev);
                 });
-            if !open {
-                to_close.push(dev);
+            if changed && !changed_tracks.contains(&track_idx) {
+                changed_tracks.push(track_idx);
             }
+            if !open {
+                to_close.push((tid, dev));
+            }
+        }
+        for track_idx in changed_tracks {
+            self.push_track_params(track_idx);
         }
         if !to_close.is_empty() {
             self.open_plugin_windows
-                .retain(|d| !to_close.contains(d));
+                .retain(|key| !to_close.contains(key));
         }
-        any_changed
     }
 
-    fn render_device_controls(&mut self, ui: &mut Ui, dev: ChainDevice) -> bool {
+    fn render_device_controls(&mut self, ui: &mut Ui, track_idx: usize, dev: ChainDevice) -> bool {
         let mut changed = false;
-        let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-        let params = &mut self.tracks[sel_idx].params;
+        let idx = track_idx.min(self.tracks.len().saturating_sub(1));
+        let params = &mut self.tracks[idx].params;
         match dev {
             ChainDevice::Hpf => {
                 changed |= ui
@@ -1621,9 +1650,7 @@ impl eframe::App for OxideApp {
                 self.render_playlist(ui, meters);
             });
 
-        if self.render_plugin_popups(ctx) {
-            self.push_vocal_params();
-        }
+        self.render_plugin_popups(ctx);
 
         if meters.is_playing || self.ai_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -1641,14 +1668,6 @@ fn track_meter_peaks(meters: MeterSnapshot, idx: usize) -> (f32, f32) {
         0 => (meters.beat_peak_l, meters.beat_peak_r),
         1 => (meters.vocal_peak_l, meters.vocal_peak_r),
         _ => (0.0, 0.0),
-    }
-}
-
-fn effective_track_db(track: &TrackView, any_solo: bool) -> f32 {
-    if !track.enabled || track.muted || (any_solo && !track.solo) {
-        -96.0
-    } else {
-        track.gain_db
     }
 }
 
@@ -1844,29 +1863,90 @@ fn render_eq_curve(
 
 fn sample_wav_preview(path: &PathBuf) -> (f32, Vec<f32>) {
     let Ok(bytes) = std::fs::read(path) else {
-        return (10.0, vec![0.35; 96]);
+        return (0.0, Vec::new());
     };
-    if bytes.len() <= 44 {
-        return (10.0, vec![0.35; 96]);
+    parse_wav_preview(&bytes)
+}
+
+fn parse_wav_preview(bytes: &[u8]) -> (f32, Vec<f32>) {
+    if bytes.len() <= 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return (0.0, Vec::new());
     }
-    let channels = u16::from_le_bytes([bytes[22], bytes[23]]).max(1) as f32;
-    let sample_rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]).max(1) as f32;
-    let bits_per_sample = u16::from_le_bytes([bytes[34], bytes[35]]).max(8) as f32;
-    let pcm = &bytes[44..];
-    let bytes_per_sec = sample_rate * channels * (bits_per_sample / 8.0);
-    let dur_sec = (pcm.len() as f32 / bytes_per_sec).max(0.5);
+    let mut audio_format = 1u16;
+    let mut channels = 1u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 16u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && body_end >= body_start + 16 {
+            audio_format = u16::from_le_bytes([bytes[body_start], bytes[body_start + 1]]);
+            channels = u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]).max(1);
+            sample_rate = u32::from_le_bytes([
+                bytes[body_start + 4],
+                bytes[body_start + 5],
+                bytes[body_start + 6],
+                bytes[body_start + 7],
+            ]);
+            bits_per_sample = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+        } else if id == b"data" {
+            data_slice = Some(&bytes[body_start..body_end]);
+            break;
+        }
+        pos = body_end + (size & 1);
+    }
+
+    let Some(pcm) = data_slice else {
+        return (0.0, Vec::new());
+    };
+    let bytes_per_sample = (bits_per_sample / 8) as usize;
+    if sample_rate == 0 || bytes_per_sample == 0 || pcm.len() < bytes_per_sample {
+        return (0.0, Vec::new());
+    }
+    let total_samples = pcm.len() / bytes_per_sample;
+    let total_frames = total_samples / channels as usize;
+    if total_frames == 0 {
+        return (0.0, Vec::new());
+    }
+    let dur_sec = total_frames as f32 / sample_rate as f32;
     let bars = ((dur_sec * 16.0) as usize).clamp(64, 2048);
-    let chunk = (pcm.len() / 2 / bars).max(1);
+    let samples_per_bar = (total_samples / bars).max(1);
     let mut peaks = Vec::with_capacity(bars);
     for b in 0..bars {
-        let start = b * chunk * 2;
-        let end = ((b + 1) * chunk * 2).min(pcm.len());
+        let s_start = b * samples_per_bar;
+        if s_start >= total_samples {
+            break;
+        }
+        let s_end = ((b + 1) * samples_per_bar).min(total_samples);
         let mut max_val = 0.0_f32;
-        let mut i = start;
-        while i + 1 < end {
-            let s = i16::from_le_bytes([pcm[i], pcm[i + 1]]) as f32 / 32768.0;
-            max_val = max_val.max(s.abs());
-            i += 2;
+        for s_idx in s_start..s_end {
+            let o = s_idx * bytes_per_sample;
+            let sample = match (audio_format, bits_per_sample) {
+                (1, 16) => i16::from_le_bytes([pcm[o], pcm[o + 1]]) as f32 / 32768.0,
+                (1, 24) => {
+                    let v = ((pcm[o] as i32)
+                        | ((pcm[o + 1] as i32) << 8)
+                        | ((pcm[o + 2] as i8 as i32) << 16)) as f32;
+                    v / 8_388_608.0
+                }
+                (1, 32) => {
+                    i32::from_le_bytes([pcm[o], pcm[o + 1], pcm[o + 2], pcm[o + 3]]) as f32
+                        / 2_147_483_648.0
+                }
+                (3, 32) => f32::from_le_bytes([pcm[o], pcm[o + 1], pcm[o + 2], pcm[o + 3]]),
+                _ => 0.0,
+            };
+            max_val = max_val.max(sample.abs());
         }
         peaks.push(max_val.clamp(0.04, 1.0));
     }
@@ -1898,5 +1978,68 @@ fn db_to_lin(db: f32) -> f32 {
         0.0
     } else {
         10.0_f32.powf(db / 20.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_wav(audio_format: u16, channels: u16, sample_rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(44 + data.len());
+        let byte_rate = sample_rate * channels as u32 * (bits as u32 / 8);
+        let block_align = channels * (bits / 8);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&audio_format.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn wav_preview_short_header_returns_empty() {
+        let (dur, peaks) = parse_wav_preview(&[0u8; 44]);
+        assert_eq!(dur, 0.0);
+        assert!(peaks.is_empty());
+    }
+
+    #[test]
+    fn wav_preview_24bit_pcm() {
+        // 48000 samples @ 48kHz mono = 1.0s, amplitude 0.5
+        let val: i32 = 4_194_304; // 0.5 * 2^23
+        let mut data = Vec::with_capacity(48000 * 3);
+        for _ in 0..48000 {
+            data.push((val & 0xFF) as u8);
+            data.push(((val >> 8) & 0xFF) as u8);
+            data.push(((val >> 16) & 0xFF) as u8);
+        }
+        let wav = make_wav(1, 1, 48000, 24, &data);
+        let (dur, peaks) = parse_wav_preview(&wav);
+        assert!((dur - 1.0).abs() < 0.01);
+        assert!(!peaks.is_empty());
+        assert!((peaks[0] - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn wav_preview_32bit_float() {
+        let mut data = Vec::with_capacity(48000 * 4);
+        for _ in 0..48000 {
+            data.extend_from_slice(&0.75_f32.to_le_bytes());
+        }
+        let wav = make_wav(3, 1, 48000, 32, &data);
+        let (dur, peaks) = parse_wav_preview(&wav);
+        assert!((dur - 1.0).abs() < 0.01);
+        assert!(!peaks.is_empty());
+        assert!((peaks[0] - 0.75).abs() < 0.02);
     }
 }

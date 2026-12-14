@@ -240,5 +240,5 @@ impl FileBrowser {
 fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "wav" | "flac" | "mp3"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
