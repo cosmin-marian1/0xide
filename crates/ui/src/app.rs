@@ -59,7 +59,9 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::SetTrackGainDb(_, _)
             | EngineCommand::SetTrackMute(_, _)
             | EngineCommand::SetTrackSolo(_, _)
-            | EngineCommand::SetTrackParams(_, _) => {}
+            | EngineCommand::SetTrackParams(_, _)
+            | EngineCommand::SetTrackOrder(_, _)
+            | EngineCommand::SetTrackDeviceEnabled(_, _) => {}
         }
         Ok(())
     }
@@ -130,6 +132,18 @@ impl ChainDevice {
 
     fn is_reorderable(self) -> bool {
         !matches!(self, Self::Sat | Self::Limiter)
+    }
+
+    fn mask_index(self) -> usize {
+        match self {
+            Self::Hpf => 0,
+            Self::Gate => 1,
+            Self::Eq => 2,
+            Self::DeEsser => 3,
+            Self::Comp => 4,
+            Self::Sat => 5,
+            Self::Limiter => 6,
+        }
     }
 }
 
@@ -884,11 +898,14 @@ impl OxideApp {
 
         if let Some((a, b)) = swap {
             self.chain_order.swap(a, b);
-            self.status_line = format!(
-                "Ordine lanț: {}",
-                self.chain_order
-                    .map(ChainDevice::label)
-                    .join(" → ")
+            let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+            let order_ids = self.chain_order.map(|d| d.mask_index() as u8);
+            self.send_engine(
+                EngineCommand::SetTrackOrder(TrackId(sel_idx as u32), order_ids),
+                Some(format!(
+                    "Ordine lanț: {}",
+                    self.chain_order.map(ChainDevice::label).join(" → ")
+                )),
             );
         }
 
@@ -997,6 +1014,17 @@ impl OxideApp {
                                                 && ui.button(dev.label()).clicked()
                                             {
                                                 self.tracks[sel_idx].active_plugins.push(dev);
+                                                let mut mask = [false; 7];
+                                                for d in &self.tracks[sel_idx].active_plugins {
+                                                    mask[d.mask_index()] = true;
+                                                }
+                                                self.send_engine(
+                                                    EngineCommand::SetTrackDeviceEnabled(
+                                                        TrackId(sel_idx as u32),
+                                                        mask,
+                                                    ),
+                                                    None,
+                                                );
                                                 self.open_plugin_popup(dev);
                                                 ui.close_menu();
                                             }
@@ -1048,6 +1076,17 @@ impl OxideApp {
                                 if let Some(idx) = remove_idx {
                                     let removed = self.tracks[sel_idx].active_plugins.remove(idx);
                                     self.open_plugin_windows.retain(|&d| d != removed);
+                                    let mut mask = [false; 7];
+                                    for d in &self.tracks[sel_idx].active_plugins {
+                                        mask[d.mask_index()] = true;
+                                    }
+                                    self.send_engine(
+                                        EngineCommand::SetTrackDeviceEnabled(
+                                            TrackId(sel_idx as u32),
+                                            mask,
+                                        ),
+                                        None,
+                                    );
                                 }
                             });
                         });
@@ -1446,8 +1485,9 @@ impl eframe::App for OxideApp {
 }
 
 fn track_meter_peaks(meters: MeterSnapshot, idx: usize) -> (f32, f32) {
-    if idx < meters.track_count as usize && idx < meters.tracks.len() {
-        let tm = meters.tracks[idx];
+    let tid = TrackId(idx as u32);
+    let count = (meters.track_count as usize).min(meters.tracks.len());
+    if let Some(tm) = meters.tracks[..count].iter().find(|tm| tm.id == tid) {
         return (tm.peak_l, tm.peak_r);
     }
     match idx {
