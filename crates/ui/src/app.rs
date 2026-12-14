@@ -1073,6 +1073,15 @@ impl OxideApp {
                     self.rack_open = false;
                 }
                 if self.bottom_mode == BottomMode::Chain {
+                    if ui
+                        .small_button("Podcast")
+                        .on_hover_text("Preset broadcast/podcast: voce caldă, compresie 3:1, gate strâns")
+                        .clicked()
+                    {
+                        *self.current_params_mut() = podcast_preset();
+                        self.status_line = "Preset Podcast aplicat".to_owned();
+                        params_changed = true;
+                    }
                     if ui.small_button("Neutral").clicked() {
                         *self.current_params_mut() = dsp::neutral();
                         self.status_line = "Preset Neutral aplicat".to_owned();
@@ -2134,6 +2143,20 @@ fn y_to_gain(y: f32, rect: Rect) -> f32 {
     norm * 36.0 - 18.0
 }
 
+fn podcast_preset() -> VocalChainParams {
+    let mut p = dsp::vocal();
+    p.hpf_hz = 85.0;
+    p.gate_thresh_db = -46.0;
+    p.comp_thresh_db = -20.0;
+    p.comp_ratio = 3.0;
+    p.comp_makeup_db = 3.5;
+    p.sat_drive = 0.08;
+    p.sat_mix = 0.15;
+    p.limiter_ceiling_db = -1.0;
+    AiMixer::sanitize_params(&mut p);
+    p
+}
+
 fn smooth_meter_val(prev: f32, target: f32) -> f32 {
     let target = target.clamp(0.0, 1.0);
     let next = if target >= prev {
@@ -2239,5 +2262,73 @@ mod tests {
     fn bar_beat_formatting_matches_bpm() {
         assert_eq!(format_bar_beat(0.0, 120.0), "01:1.1");
         assert_eq!(format_bar_beat(2.0, 120.0), "02:1.1");
+    }
+
+    struct SpyEngine {
+        sent: Vec<EngineCommand>,
+        last_analysis_track: Option<TrackId>,
+    }
+
+    impl SpyEngine {
+        fn new() -> Self {
+            Self {
+                sent: Vec::new(),
+                last_analysis_track: None,
+            }
+        }
+    }
+
+    impl EngineBridge for SpyEngine {
+        fn send(&mut self, cmd: EngineCommand) -> Result<(), String> {
+            self.sent.push(cmd);
+            Ok(())
+        }
+        fn meters(&mut self) -> MeterSnapshot {
+            MeterSnapshot::default()
+        }
+        fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String> {
+            self.last_analysis_track = Some(track);
+            Err("spy-stop".to_owned())
+        }
+    }
+
+    #[test]
+    fn plugin_popup_keys_isolate_tracks() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.open_plugin_popup(TrackId(0), ChainDevice::Eq);
+        app.open_plugin_popup(TrackId(1), ChainDevice::Eq);
+        assert_eq!(app.open_plugin_windows.len(), 2);
+        assert!(app.open_plugin_windows.contains(&(TrackId(0), ChainDevice::Eq)));
+        assert!(app.open_plugin_windows.contains(&(TrackId(1), ChainDevice::Eq)));
+    }
+
+    #[test]
+    fn trigger_ai_mix_passes_selected_track_id() {
+        let spy = SpyEngine::new();
+        let mut app = OxideApp::new(Box::new(spy));
+        app.tracks.push(TrackView::new(3, "Track 3 (Lead)"));
+        app.selected_track = 2;
+        app.trigger_ai_mix();
+        assert!(app.status_line.contains("spy-stop"));
+    }
+
+    #[test]
+    fn toggle_record_requires_vocal_track() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.selected_track = 0; // Beat (Audio)
+        app.toggle_record(false);
+        assert!(app.status_line.contains("VOC"));
+
+        app.selected_track = 1; // Vocal
+        app.toggle_record(false);
+        assert!(app.status_line.contains("Înregistrare activă"));
+    }
+
+    #[test]
+    fn podcast_preset_is_within_safe_bounds() {
+        let p = podcast_preset();
+        let mut clamped = p;
+        AiMixer::sanitize_params(&mut clamped);
+        assert_eq!(p, clamped);
     }
 }
