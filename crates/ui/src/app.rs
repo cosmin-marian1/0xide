@@ -21,7 +21,7 @@ pub trait EngineBridge {
     fn live_waveform(&mut self) -> Option<WaveformPeaks> {
         None
     }
-    fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String>;
+    fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String>;
 }
 
 #[derive(Default)]
@@ -88,7 +88,7 @@ impl EngineBridge for MockEngineBridge {
         }
     }
 
-    fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String> {
+    fn analysis_input(&mut self, _track: TrackId) -> Result<(u32, Vec<f32>), String> {
         let sr = 48_000u32;
         let len = sr as usize;
         let mut buf = Vec::with_capacity(len);
@@ -362,7 +362,8 @@ impl OxideApp {
         if self.ai_busy {
             return;
         }
-        let (sample_rate, samples) = match self.engine.analysis_input() {
+        let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        let (sample_rate, samples) = match self.engine.analysis_input(TrackId(sel_idx as u32)) {
             Ok(data) if !data.1.is_empty() => data,
             Ok(_) => {
                 let msg = "Nu există audio vocal înregistrat pentru analiză.".to_owned();
