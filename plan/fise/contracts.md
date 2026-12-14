@@ -65,6 +65,8 @@ pub struct AudioAnalysisReport {
 
 ## Changelog
 
+- `SetTrackSend(TrackId, AuxBus, f32)` setează nivelul liniar al unui send post-fader către `AuxBus::Reverb` sau `AuxBus::Delay`. Nivelul pornește de la 0, se limitează la `0..=1` și trebuie să fie finit. Returul stereo conține doar semnalul procesat și intră în master la playback și export.
+
 - V0.2 C1/C3: monitorizare de intrare implicit oprită și captură pe pista Vocal aleasă.
 - V0.2 #1 și #1b: ID-uri stabile, comenzi de editare per track și metere fixe.
 - V0.2 #2 și #3: mix și export multitrack, plus waveform live dintr-un buffer separat.

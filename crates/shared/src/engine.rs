@@ -14,6 +14,12 @@ pub enum TrackKind {
     Vocal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuxBus {
+    Reverb,
+    Delay,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EngineCommand {
     Play,
@@ -37,6 +43,7 @@ pub enum EngineCommand {
     LoadClip(TrackId, PathBuf),
     SetTrackEnabled(TrackId, bool),
     SetTrackGainDb(TrackId, f32),
+    SetTrackSend(TrackId, AuxBus, f32),
     SetTrackMute(TrackId, bool),
     SetTrackSolo(TrackId, bool),
     SetTrackParams(TrackId, VocalChainParams),

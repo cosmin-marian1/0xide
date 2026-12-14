@@ -1,4 +1,4 @@
-use dsp::{Device, VocalChain, DEFAULT_ORDER};
+use dsp::{Delay, Device, Reverb, VocalChain, DEFAULT_ORDER};
 use rtrb::{Consumer, Producer};
 use shared::{
     MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
@@ -30,6 +30,8 @@ pub(crate) struct Settings {
     pub(crate) order: [Device; 5],
     pub(crate) device_enabled: [bool; 7],
     pub(crate) gain: f32,
+    pub(crate) reverb_send: f32,
+    pub(crate) delay_send: f32,
     pub(crate) enabled: bool,
     pub(crate) mute: bool,
     pub(crate) solo: bool,
@@ -45,6 +47,8 @@ impl Default for Settings {
             order: DEFAULT_ORDER,
             device_enabled: [true; 7],
             gain: 1.0,
+            reverb_send: 0.0,
+            delay_send: 0.0,
             enabled: true,
             mute: false,
             solo: false,
@@ -89,13 +93,29 @@ impl RenderTrack {
 
 pub(crate) struct Mixer {
     pub(crate) tracks: [Option<Box<RenderTrack>>; MAX_TRACKS],
+    reverb: Reverb,
+    delay: Delay,
+    tail_frames: u32,
+    tail_remaining: u32,
 }
 
 impl Mixer {
-    pub(crate) fn empty() -> Self {
+    pub(crate) fn empty(sample_rate: u32) -> Self {
+        let mut reverb = Reverb::new(sample_rate as f32);
+        reverb.set(0.65, 0.45, 1.0);
+        let mut delay = Delay::new(sample_rate as f32);
+        delay.set(250.0, 0.35, 1.0);
         Self {
             tracks: std::array::from_fn(|_| None),
+            reverb,
+            delay,
+            tail_frames: sample_rate.saturating_mul(3),
+            tail_remaining: 0,
         }
+    }
+
+    pub(crate) fn has_tail(&self) -> bool {
+        self.tail_remaining > 0
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -121,6 +141,8 @@ impl Mixer {
         soloed: bool,
     ) -> Frame {
         let mut mix = (0.0, 0.0);
+        let mut reverb_in = (0.0, 0.0);
+        let mut delay_in = (0.0, 0.0);
         for (slot, track) in self.tracks.iter_mut().enumerate() {
             let Some(track) = track else { continue };
             let settings = track.settings;
@@ -146,14 +168,40 @@ impl Mixer {
                 let right = right * track.current_gain;
                 mix.0 += left;
                 mix.1 += right;
+                if index < track.frame_len {
+                    reverb_in.0 += left * settings.reverb_send;
+                    reverb_in.1 += right * settings.reverb_send;
+                    delay_in.0 += left * settings.delay_send;
+                    delay_in.1 += right * settings.delay_send;
+                }
                 track.meter.peak_l = track.meter.peak_l.max(left.abs());
                 track.meter.peak_r = track.meter.peak_r.max(right.abs());
             }
+        }
+        if reverb_in != (0.0, 0.0) || delay_in != (0.0, 0.0) {
+            self.tail_remaining = self.tail_frames;
+        } else if self.has_tail() {
+            self.tail_remaining -= 1;
+            if !self.has_tail() {
+                self.reverb.reset();
+                self.delay.reset();
+            }
+        }
+        if self.has_tail() {
+            let reverb = self.reverb.process(reverb_in.0, reverb_in.1);
+            let delay = self.delay.process(delay_in.0, delay_in.1);
+            mix.0 += reverb.0 + delay.0;
+            mix.1 += reverb.1 + delay.1;
         }
         (mix.0.clamp(-1.0, 1.0), mix.1.clamp(-1.0, 1.0))
     }
 
     fn reset(&mut self) {
+        if self.has_tail() {
+            self.reverb.reset();
+            self.delay.reset();
+            self.tail_remaining = 0;
+        }
         for track in self.tracks.iter_mut().flatten() {
             track.chain.reset();
             track.current_gain = track.settings.gain;
@@ -358,7 +406,7 @@ impl Graph {
                 }
                 mixed = self.tracks.frame(self.cursor, hidden_slot, soloed);
                 self.cursor += 1;
-                if self.recording.is_none() && self.cursor >= clip_len {
+                if self.recording.is_none() && self.cursor >= clip_len && !self.tracks.has_tail() {
                     self.playing = false;
                     self.cursor = 0;
                     self.tracks.reset();
@@ -407,6 +455,34 @@ mod tests {
     use rtrb::RingBuffer;
 
     #[test]
+    fn aux_delay_receives_post_fader_audio_and_renders_after_clip_end() {
+        let rate = 48_000;
+        let mut mixer = Mixer::empty(rate);
+        let settings = Settings {
+            gain: 0.5,
+            delay_send: 0.5,
+            ..Settings::default()
+        };
+        mixer.tracks[0] = Some(Box::new(RenderTrack::new(
+            TrackId(0),
+            vec![(0.5, 0.0)],
+            settings,
+            rate,
+        )));
+
+        assert_eq!(mixer.frame(0, None, false), (0.25, 0.0));
+        assert!(mixer.has_tail());
+        for index in 1..12_000 {
+            assert_eq!(mixer.frame(index, None, false), (0.0, 0.0));
+        }
+        assert_eq!(mixer.frame(12_000, None, false), (0.125, 0.0));
+        mixer.reset();
+        assert!(!mixer.has_tail());
+        assert_eq!(mixer.frame(0, None, true), (0.0, 0.0));
+        assert!(!mixer.has_tail());
+    }
+
+    #[test]
     fn capture_and_replay_use_the_same_mix() {
         let (mut commands, control) = RingBuffer::new(4);
         let (mut microphone, input) = RingBuffer::new(4);
@@ -414,7 +490,7 @@ mod tests {
         let (meters, mut snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
         let (waveform, mut peaks) = triple_buffer::triple_buffer(&None);
         let (retired, _reclaimed) = RingBuffer::new(8);
-        let mut tracks = Mixer::empty();
+        let mut tracks = Mixer::empty(48_000);
         tracks.tracks[0] = Some(Box::new(RenderTrack::new(
             TrackId(0),
             vec![(0.0, 0.0), (0.25, 0.0)],

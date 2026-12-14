@@ -13,8 +13,8 @@ use dsp::{is_valid_order, Device, DEFAULT_ORDER};
 use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{
-    EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams, WaveformPeaks,
-    MAX_TRACKS,
+    AuxBus, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
+    WaveformPeaks, MAX_TRACKS,
 };
 use wav::Beat;
 
@@ -135,6 +135,18 @@ impl Engine {
             EngineCommand::SetTrackGainDb(id, db) => {
                 let gain = gain_from_db(db)?;
                 self.change_settings(id, |settings| settings.gain = gain)
+            }
+            EngineCommand::SetTrackSend(id, bus, level) => {
+                if !level.is_finite() {
+                    return Err("Send level must be finite".into());
+                }
+                self.change_settings(id, |settings| {
+                    let send = match bus {
+                        AuxBus::Reverb => &mut settings.reverb_send,
+                        AuxBus::Delay => &mut settings.delay_send,
+                    };
+                    *send = level.clamp(0.0, 1.0);
+                })
             }
             EngineCommand::SetTrackMute(id, mute) => {
                 self.change_settings(id, |settings| settings.mute = mute)
@@ -336,7 +348,7 @@ impl Engine {
     }
 
     fn mixer(&self, sample_rate: u32) -> Mixer {
-        let mut mixer = Mixer::empty();
+        let mut mixer = Mixer::empty(sample_rate);
         for (slot, track) in self.tracks.iter().enumerate() {
             if let Some(track) = track {
                 mixer.tracks[slot] = Some(track.renderer(track.clip.as_ref(), sample_rate));
@@ -373,11 +385,13 @@ impl Engine {
             },
         )?;
         let soloed = mixer.soloed();
-        for index in 0..len {
+        let mut index = 0;
+        while index < len || mixer.has_tail() {
             let mix = mixer.frame(index, None, soloed);
             for sample in [mix.0, mix.1] {
                 writer.write_sample((sample * 8_388_607.0).round() as i32)?;
             }
+            index += 1;
         }
         writer.finalize()?;
         Ok(())
