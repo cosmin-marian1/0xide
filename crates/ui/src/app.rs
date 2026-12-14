@@ -8,7 +8,7 @@ use egui::{
     Vec2,
 };
 use shared::{
-    AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider,
+    AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider, TrackId,
     VocalChainParams,
 };
 
@@ -265,7 +265,10 @@ impl OxideApp {
                 Some(format!("Beat încărcat pe Track 1: {name}")),
             );
         } else {
-            self.status_line = format!("Clip încărcat pe Track {}: {name}", track_idx + 1);
+            self.send_engine(
+                EngineCommand::LoadClip(TrackId(track_idx as u32), path),
+                Some(format!("Clip încărcat pe Track {}: {name}", track_idx + 1)),
+            );
         }
     }
 
@@ -483,6 +486,7 @@ impl OxideApp {
         ui.add_space(6.0);
 
         let mut gain_changed = false;
+        let mut toggled_enabled: Option<(TrackId, bool)> = None;
         let track_count = self.tracks.len();
         let scroll_h = (ui.available_height() - 34.0).max(160.0);
 
@@ -533,6 +537,8 @@ impl OxideApp {
                                             .clicked()
                                         {
                                             track.enabled = !track.enabled;
+                                            toggled_enabled =
+                                                Some((TrackId(idx as u32), track.enabled));
                                             gain_changed = true;
                                         }
 
@@ -604,10 +610,18 @@ impl OxideApp {
 
         ui.add_space(4.0);
         if ui.button("+ Add Track").clicked() {
-            let next_id = self.tracks.len() + 1;
+            let track_idx = self.tracks.len();
+            let next_id = track_idx + 1;
             self.tracks
                 .push(TrackView::new(next_id, format!("Track {next_id}")));
-            self.status_line = format!("Track {next_id} adăugat");
+            self.send_engine(
+                EngineCommand::AddTrack(TrackId(track_idx as u32)),
+                Some(format!("Track {next_id} adăugat")),
+            );
+        }
+
+        if let Some((tid, en)) = toggled_enabled {
+            self.send_engine(EngineCommand::SetTrackEnabled(tid, en), None);
         }
 
         if gain_changed {
