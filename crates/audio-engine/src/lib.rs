@@ -68,6 +68,11 @@ impl Engine {
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
+            EngineCommand::AddTrack(_)
+            | EngineCommand::LoadClip(..)
+            | EngineCommand::SetTrackEnabled(..) => {
+                Err("Dynamic tracks are not implemented yet".into())
+            }
             EngineCommand::Play => {
                 self.start()?;
                 self.active_mut()?.send(Control::Play)

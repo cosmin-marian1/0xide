@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::VocalChainParams;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TrackId(pub u32);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EngineCommand {
     Play,
@@ -15,6 +19,9 @@ pub enum EngineCommand {
     SetBeatGainDb(f32),
     SetVocalGainDb(f32),
     ExportWav(PathBuf),
+    AddTrack(TrackId),
+    LoadClip(TrackId, PathBuf),
+    SetTrackEnabled(TrackId, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

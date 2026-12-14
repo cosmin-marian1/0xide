@@ -5,7 +5,7 @@ pub mod params;
 
 pub use ai::{AiEngineerRequest, AiEngineerResponse, Provider};
 pub use analysis::AudioAnalysisReport;
-pub use engine::{EngineCommand, MeterSnapshot};
+pub use engine::{EngineCommand, MeterSnapshot, TrackId};
 pub use params::{EqBand, VocalChainParams};
 
 #[cfg(test)]
@@ -41,6 +41,11 @@ mod tests {
         round_trip(params);
         round_trip(analysis.clone());
         round_trip(EngineCommand::UpdateVocalParams(params));
+        let track = TrackId(2);
+        round_trip(track);
+        round_trip(EngineCommand::AddTrack(track));
+        round_trip(EngineCommand::LoadClip(track, "clip.wav".into()));
+        round_trip(EngineCommand::SetTrackEnabled(track, false));
         round_trip(MeterSnapshot {
             vocal_peak_l: 0.1,
             vocal_peak_r: 0.2,

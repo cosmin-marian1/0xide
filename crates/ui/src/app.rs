@@ -48,7 +48,10 @@ impl EngineBridge for MockEngineBridge {
             EngineCommand::SetVocalGainDb(db) => self.vocal_gain_db = db,
             EngineCommand::LoadBeat(_)
             | EngineCommand::UpdateVocalParams(_)
-            | EngineCommand::ExportWav(_) => {}
+            | EngineCommand::ExportWav(_)
+            | EngineCommand::AddTrack(_)
+            | EngineCommand::LoadClip(_, _)
+            | EngineCommand::SetTrackEnabled(_, _) => {}
         }
         Ok(())
     }

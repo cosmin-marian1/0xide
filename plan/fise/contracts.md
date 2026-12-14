@@ -55,6 +55,8 @@ pub struct AudioAnalysisReport {
 
 ## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
+- V0.2: `TrackId(pub u32)` identifică stabil un track și se serializează ca număr JSON.
+- Comenzi V0.2: `AddTrack(TrackId)` creează un track gol cu ID-ul furnizat, `LoadClip(TrackId, PathBuf)` încarcă un clip pe track, iar `SetTrackEnabled(TrackId, bool)` îl activează sau dezactivează. Implementarea comenzilor în engine este taskul V0.2 #2.
 - `MeterSnapshot` (Copy, trimis prin `triple_buffer`): `vocal_peak_l`, `vocal_peak_r`, `beat_peak_l`, `beat_peak_r`, `comp_gr_db`, `playhead_sec`, `is_playing`, `is_recording`.
 
 ## 4. Contract AI Engineer (`ai-mixer` ↔ UI)
