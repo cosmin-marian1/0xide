@@ -48,6 +48,9 @@ impl Beat {
         (0..len)
             .map(|index| {
                 let position = index as f64 * ratio;
+                if ratio > 1.0 {
+                    return self.downsample(position, ratio);
+                }
                 let left = position as usize;
                 let fraction = position.fract() as f32;
                 let a = self.samples[left];
@@ -55,5 +58,54 @@ impl Beat {
                 (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction)
             })
             .collect()
+    }
+    // Windowed sinc low-pass at the destination Nyquist frequency.
+    fn downsample(&self, position: f64, ratio: f64) -> Frame {
+        let radius = 16.0 * ratio;
+        let first = (position - radius).ceil().max(0.0) as usize;
+        let last = (position + radius).floor() as usize;
+        let mut sum = (0.0, 0.0);
+        let mut weight_sum = 0.0;
+        for (offset, &(left, right)) in self.samples[first..=last.min(self.samples.len() - 1)]
+            .iter()
+            .enumerate()
+        {
+            let distance = (first + offset) as f64 - position;
+            let phase = std::f64::consts::PI * distance / ratio;
+            let sinc = if phase == 0.0 {
+                1.0
+            } else {
+                phase.sin() / phase
+            };
+            let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / radius).cos();
+            let weight = sinc * window;
+            sum.0 += f64::from(left) * weight;
+            sum.1 += f64::from(right) * weight;
+            weight_sum += weight;
+        }
+        ((sum.0 / weight_sum) as f32, (sum.1 / weight_sum) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downsampling_preserves_dc_and_rejects_above_nyquist() {
+        let beat = Beat {
+            samples: (0..512)
+                .map(|index| (0.25, if index % 2 == 0 { 1.0 } else { -1.0 }))
+                .collect(),
+            sample_rate: 48_000,
+        };
+        let resampled = beat.at_rate(24_000);
+        assert_eq!(resampled.len(), 256);
+        assert!(resampled
+            .iter()
+            .all(|&(left, _)| (left - 0.25).abs() < 1e-6));
+        assert!(resampled[16..240]
+            .iter()
+            .all(|&(_, right)| right.abs() < 1e-3));
     }
 }

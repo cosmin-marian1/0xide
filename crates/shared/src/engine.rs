@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::VocalChainParams;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TrackId(pub u32);
 
@@ -19,12 +19,27 @@ pub enum EngineCommand {
     SetBeatGainDb(f32),
     SetVocalGainDb(f32),
     ExportWav(PathBuf),
-    AddTrack(TrackId),
+    AddTrack { id: TrackId, name: String },
+    RemoveTrack(TrackId),
     LoadClip(TrackId, PathBuf),
     SetTrackEnabled(TrackId, bool),
+    SetTrackGainDb(TrackId, f32),
+    SetTrackMute(TrackId, bool),
+    SetTrackSolo(TrackId, bool),
+    SetTrackParams(TrackId, VocalChainParams),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub const MAX_TRACKS: usize = 16;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackMeter {
+    pub id: TrackId,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub peak_hold: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeterSnapshot {
     pub vocal_peak_l: f32,
     pub vocal_peak_r: f32,
@@ -34,4 +49,10 @@ pub struct MeterSnapshot {
     pub playhead_sec: f32,
     pub is_playing: bool,
     pub is_recording: bool,
+    #[serde(default)]
+    pub tracks: [TrackMeter; MAX_TRACKS],
+    #[serde(default)]
+    pub track_count: u8,
+    #[serde(default)]
+    pub recording_truncated: bool,
 }

@@ -9,8 +9,8 @@ use std::sync::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use dsp::VocalChain;
-use graph::{mix_frame, Control, Graph};
+use dsp::{is_valid_order, Device, VocalChain, DEFAULT_ORDER};
+use graph::{mix_frame, Capture, Control, Graph};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{EngineCommand, MeterSnapshot, VocalChainParams};
 use wav::Beat;
@@ -24,7 +24,9 @@ const MAX_RECORD_SECONDS: usize = 120;
 pub struct Engine {
     beat: Option<Beat>,
     voice: Vec<f32>,
+    recording_truncated: bool,
     params: VocalChainParams,
+    chain_order: [Device; 5],
     beat_gain: f32,
     vocal_gain: f32,
     active: Option<Active>,
@@ -35,7 +37,7 @@ struct Active {
     input: Option<cpal::Stream>,
     microphone: Option<Producer<f32>>,
     control: Producer<Control>,
-    recorded: Consumer<Option<f32>>,
+    recorded: Consumer<Capture>,
     meters: triple_buffer::Output<MeterSnapshot>,
     failed: Arc<AtomicBool>,
     sample_rate: u32,
@@ -52,7 +54,9 @@ impl Engine {
         Self {
             beat: None,
             voice: Vec::new(),
+            recording_truncated: false,
             params: VocalChainParams::default(),
+            chain_order: DEFAULT_ORDER,
             beat_gain: 1.0,
             vocal_gain: 1.0,
             active: None,
@@ -68,7 +72,12 @@ impl Engine {
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
-            EngineCommand::AddTrack(_)
+            EngineCommand::AddTrack { .. }
+            | EngineCommand::RemoveTrack(_)
+            | EngineCommand::SetTrackGainDb(..)
+            | EngineCommand::SetTrackMute(..)
+            | EngineCommand::SetTrackSolo(..)
+            | EngineCommand::SetTrackParams(..)
             | EngineCommand::LoadClip(..)
             | EngineCommand::SetTrackEnabled(..) => {
                 Err("Dynamic tracks are not implemented yet".into())
@@ -111,11 +120,27 @@ impl Engine {
         }
     }
 
+    /// Update the effect order for both playback and offline export.
+    pub fn set_chain_order(&mut self, order: [Device; 5]) -> Result<()> {
+        if !is_valid_order(&order) {
+            return Err("Invalid vocal effect order".into());
+        }
+        self.update(Control::ChainOrder(order))?;
+        self.chain_order = order;
+        Ok(())
+    }
+
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
         self.drain_recording();
         self.active
             .as_mut()
             .map_or_else(empty_snapshot, |active| *active.meters.read())
+    }
+
+    /// Whether the current take stopped after reaching capture capacity.
+    pub fn recording_truncated(&mut self) -> bool {
+        self.drain_recording();
+        self.recording_truncated
     }
 
     pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
@@ -171,6 +196,7 @@ impl Engine {
         )?;
         let mut chain = VocalChain::new(sample_rate as f32);
         chain.set_params(&self.params);
+        chain.set_order(&self.chain_order);
         for index in 0..len {
             let frame = beat.get(index).copied().unwrap_or_default();
             let voice = self.voice.get(index).copied().unwrap_or_default();
@@ -187,8 +213,12 @@ impl Engine {
         if let Some(active) = &mut self.active {
             while let Ok(sample) = active.recorded.pop() {
                 match sample {
-                    Some(sample) => self.voice.push(sample),
-                    None => self.voice.clear(),
+                    Capture::Sample(sample) => self.voice.push(sample),
+                    Capture::Start => {
+                        self.voice.clear();
+                        self.recording_truncated = false;
+                    }
+                    Capture::Truncated => self.recording_truncated = true,
                 }
             }
         }
@@ -246,6 +276,7 @@ impl Engine {
         voice[..self.voice.len()].copy_from_slice(&self.voice);
         let mut dsp = VocalChain::new(sample_rate as f32);
         dsp.set_params(&self.params);
+        dsp.set_order(&self.chain_order);
         let graph = Graph {
             beat: beat.map_or_else(Vec::new, |beat| beat.at_rate(sample_rate)),
             voice,
@@ -254,6 +285,7 @@ impl Engine {
             input,
             recorded,
             meters,
+            previous_peaks: empty_snapshot(),
             sample_rate,
             beat_gain: self.beat_gain,
             vocal_gain: self.vocal_gain,
@@ -384,16 +416,7 @@ fn gain_from_db(db: f32) -> Result<f32> {
 }
 
 fn empty_snapshot() -> MeterSnapshot {
-    MeterSnapshot {
-        vocal_peak_l: 0.0,
-        vocal_peak_r: 0.0,
-        beat_peak_l: 0.0,
-        beat_peak_r: 0.0,
-        comp_gr_db: 0.0,
-        playhead_sec: 0.0,
-        is_playing: false,
-        is_recording: false,
-    }
+    MeterSnapshot::default()
 }
 
 #[cfg(test)]
