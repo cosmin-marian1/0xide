@@ -1,9 +1,11 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Instant;
 
 use ai_mixer::{AiConfig, AiError, AiMixer};
+use audio_engine::SPECTRUM_BINS;
 use egui::{
     Align, Color32, CornerRadius, Frame, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui,
     Vec2,
@@ -23,6 +25,12 @@ pub trait EngineBridge {
         None
     }
     fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String>;
+    fn live_spectrum(&mut self) -> [f32; SPECTRUM_BINS] {
+        [0.0; SPECTRUM_BINS]
+    }
+    fn clip_waveform(&mut self, _track: TrackId) -> Option<(f32, Vec<f32>)> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -65,7 +73,11 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::SetTrackDeviceEnabled(_, _)
             | EngineCommand::SetTrackKind(_, _)
             | EngineCommand::SetInputMonitoring(_)
-            | EngineCommand::SetTrackSend(_, _, _) => {}
+            | EngineCommand::SetTrackSend(_, _, _)
+            | EngineCommand::Seek(_)
+            | EngineCommand::ClearClip(_)
+            | EngineCommand::SetClipTrim(_, _, _)
+            | EngineCommand::DeleteClipRange(_, _, _) => {}
         }
         Ok(())
     }
@@ -246,6 +258,9 @@ pub struct OxideApp {
     tap_times: Vec<Instant>,
     renaming_track: Option<usize>,
     rename_buf: String,
+    spectrum_history: VecDeque<[f32; SPECTRUM_BINS]>,
+    clip_selection: Option<(usize, f32, f32)>,
+    drag_anchor: Option<(usize, f32)>,
 }
 
 impl OxideApp {
@@ -281,6 +296,9 @@ impl OxideApp {
             tap_times: Vec::new(),
             renaming_track: None,
             rename_buf: String::new(),
+            spectrum_history: VecDeque::with_capacity(40),
+            clip_selection: None,
+            drag_anchor: None,
         };
         app.push_vocal_params();
         app
@@ -552,11 +570,70 @@ impl OxideApp {
         (s, active)
     }
 
+    fn refresh_track_waveform(&mut self, idx: usize) {
+        let tid = TrackId(idx as u32);
+        if let Some((dur, peaks)) = self.engine.clip_waveform(tid) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.clip_dur_sec = dur;
+                track.waveform = peaks;
+            }
+        } else if let Some(track) = self.tracks.get_mut(idx) {
+            track.clip_dur_sec = 0.0;
+            track.waveform.clear();
+            track.clip_path = None;
+        }
+    }
+
+    fn delete_selected_range(&mut self) {
+        let Some((idx, a, b)) = self.clip_selection else {
+            return;
+        };
+        if b - a <= 0.01 {
+            return;
+        }
+        let tid = TrackId(idx as u32);
+        self.send_engine(
+            EngineCommand::DeleteClipRange(tid, a, b),
+            Some(format!("Tăiat interval {a:.2}s–{b:.2}s")),
+        );
+        self.clip_selection = None;
+        self.refresh_track_waveform(idx);
+    }
+
+    fn trim_selected_range(&mut self) {
+        let Some((idx, a, b)) = self.clip_selection else {
+            return;
+        };
+        if b - a <= 0.01 {
+            return;
+        }
+        let tid = TrackId(idx as u32);
+        self.send_engine(
+            EngineCommand::SetClipTrim(tid, a, b),
+            Some(format!("Trim la {a:.2}s–{b:.2}s")),
+        );
+        self.clip_selection = None;
+        self.refresh_track_waveform(idx);
+    }
+
+    fn clear_selected_clip(&mut self) {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        let tid = TrackId(idx as u32);
+        self.send_engine(
+            EngineCommand::ClearClip(tid),
+            Some(format!("Clip șters de pe Track {}", idx + 1)),
+        );
+        if self.clip_selection.is_some_and(|(s_idx, _, _)| s_idx == idx) {
+            self.clip_selection = None;
+        }
+        self.refresh_track_waveform(idx);
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context, meters: MeterSnapshot) {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (space, rec, mute, solo, bypass, esc) = ctx.input(|i| {
+        let (space, rec, mute, solo, bypass, esc, del) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::R),
@@ -564,8 +641,16 @@ impl OxideApp {
                 i.key_pressed(egui::Key::S),
                 i.key_pressed(egui::Key::B),
                 i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
             )
         });
+        if del {
+            if self.clip_selection.is_some() {
+                self.delete_selected_range();
+            } else {
+                self.clear_selected_clip();
+            }
+        }
         if space {
             if meters.is_playing {
                 self.send_engine(EngineCommand::Stop, Some("Oprit (Space)".to_owned()));
@@ -789,9 +874,38 @@ impl OxideApp {
                     .monospace()
                     .color(theme::TEXT_SECONDARY),
             );
+            ui.separator();
+            let has_sel = self
+                .clip_selection
+                .is_some_and(|(_, a, b)| b - a > 0.01);
+            if ui
+                .add_enabled(has_sel, egui::Button::new("✂ Cut Sel").small())
+                .on_hover_text("Taie selecția curentă din clip (Delete)")
+                .clicked()
+            {
+                self.delete_selected_range();
+            }
+            if ui
+                .add_enabled(has_sel, egui::Button::new("◫ Trim Sel").small())
+                .on_hover_text("Păstrează doar selecția curentă (trim)")
+                .clicked()
+            {
+                self.trim_selected_range();
+            }
+            let has_clip = self
+                .tracks
+                .get(self.selected_track)
+                .is_some_and(|t| !t.waveform.is_empty() || t.clip_path.is_some());
+            if ui
+                .add_enabled(has_clip, egui::Button::new("✕ Clear").small())
+                .on_hover_text("Șterge clipul de pe track-ul selectat")
+                .clicked()
+            {
+                self.clear_selected_clip();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("Trage un .wav pe orice track sau alege din Files")
+                    RichText::new("Click: seek · Drag: selectează · Del: taie")
                         .small()
                         .color(theme::TEXT_SECONDARY),
                 );
@@ -999,6 +1113,7 @@ impl OxideApp {
                                         Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
                                     };
 
+                                    let mut seek_to: Option<f32> = None;
                                     Frame::new()
                                         .fill(row_fill)
                                         .corner_radius(CornerRadius::same(6))
@@ -1007,10 +1122,44 @@ impl OxideApp {
                                         .show(ui, |ui| {
                                             let (rect, lane_resp) = ui.allocate_exact_size(
                                                 Vec2::new(lane_w, 44.0),
-                                                Sense::click(),
+                                                Sense::click_and_drag(),
                                             );
                                             if lane_resp.clicked() {
                                                 self.selected_track = idx;
+                                                self.clip_selection = None;
+                                                if let Some(pos) = lane_resp.interact_pointer_pos() {
+                                                    let t = ((pos.x - rect.left()) / px_per_sec)
+                                                        .max(0.0);
+                                                    seek_to = Some(t);
+                                                }
+                                            }
+                                            if lane_resp.drag_started() {
+                                                self.selected_track = idx;
+                                                if let Some(pos) = lane_resp.interact_pointer_pos() {
+                                                    let t = ((pos.x - rect.left()) / px_per_sec)
+                                                        .max(0.0);
+                                                    self.drag_anchor = Some((idx, t));
+                                                    self.clip_selection = Some((idx, t, t));
+                                                }
+                                            }
+                                            if lane_resp.dragged() {
+                                                if let (Some((a_idx, a_t)), Some(pos)) =
+                                                    (self.drag_anchor, lane_resp.interact_pointer_pos())
+                                                {
+                                                    if a_idx == idx {
+                                                        let b_t = ((pos.x - rect.left())
+                                                            / px_per_sec)
+                                                            .max(0.0);
+                                                        self.clip_selection = Some((
+                                                            idx,
+                                                            a_t.min(b_t),
+                                                            a_t.max(b_t),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            if lane_resp.drag_stopped() {
+                                                self.drag_anchor = None;
                                             }
                                             timeline_x_range = Some((rect.left(), rect.right()));
                                             timeline_y_range = Some(match timeline_y_range {
@@ -1029,7 +1178,36 @@ impl OxideApp {
                                                     && track.kind == TrackKind::Vocal
                                                     && idx == self.selected_track,
                                             );
+                                            if let Some((sel_idx, a, b)) = self.clip_selection {
+                                                if sel_idx == idx && b - a > 0.01 {
+                                                    let sx0 = (rect.left() + a * px_per_sec)
+                                                        .clamp(rect.left(), rect.right());
+                                                    let sx1 = (rect.left() + b * px_per_sec)
+                                                        .clamp(rect.left(), rect.right());
+                                                    let sel_rect = Rect::from_min_max(
+                                                        Pos2::new(sx0, rect.top()),
+                                                        Pos2::new(sx1, rect.bottom()),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        sel_rect,
+                                                        2.0,
+                                                        theme::ACCENT_LILAC.gamma_multiply(0.28),
+                                                    );
+                                                    ui.painter().rect_stroke(
+                                                        sel_rect,
+                                                        2.0,
+                                                        Stroke::new(1.0_f32, theme::ACCENT_LILAC),
+                                                        egui::StrokeKind::Inside,
+                                                    );
+                                                }
+                                            }
                                         });
+                                    if let Some(t) = seek_to {
+                                        self.send_engine(
+                                            EngineCommand::Seek(t),
+                                            Some(format!("Seek la {t:.2}s")),
+                                        );
+                                    }
                                     ui.add_space(4.0);
                                 }
 
@@ -1580,7 +1758,12 @@ impl OxideApp {
                     .changed();
             }
             ChainDevice::Eq => {
-                changed |= render_eq_curve(ui, params, &mut self.selected_eq_band);
+                changed |= render_eq_curve(
+                    ui,
+                    params,
+                    &mut self.selected_eq_band,
+                    &self.spectrum_history,
+                );
                 ui.horizontal(|ui| {
                     for idx in 0..params.eq_bands.len() {
                         if ui
@@ -1754,6 +1937,13 @@ impl eframe::App for OxideApp {
         self.poll_ai_result();
         let raw_meters = self.engine.meters();
         let (meters, meters_active) = self.smooth_meters(raw_meters);
+        if meters.is_playing || meters.is_recording {
+            let spec = self.engine.live_spectrum();
+            self.spectrum_history.push_front(spec);
+            if self.spectrum_history.len() > 40 {
+                self.spectrum_history.pop_back();
+            }
+        }
         self.handle_shortcuts(ctx, meters);
 
         // Pull live recording waveform from engine (#3 / C3)
@@ -2026,6 +2216,7 @@ fn render_eq_curve(
     ui: &mut Ui,
     params: &mut VocalChainParams,
     selected_band: &mut usize,
+    spectrum_history: &VecDeque<[f32; SPECTRUM_BINS]>,
 ) -> bool {
     let mut changed = false;
     let width = ui.available_width().max(260.0);
@@ -2033,6 +2224,37 @@ fn render_eq_curve(
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 6.0, theme::BG_CANVAS);
+
+    // Rolling spectrogram heatmap behind EQ curve (newest row at top)
+    if !spectrum_history.is_empty() {
+        let rows = spectrum_history.len();
+        let row_h = (rect.height() / rows as f32).max(1.0);
+        let bin_w = rect.width() / SPECTRUM_BINS as f32;
+        for (r_idx, frame) in spectrum_history.iter().enumerate() {
+            let y0 = rect.top() + r_idx as f32 * row_h;
+            let age_fade = 1.0 - (r_idx as f32 / rows as f32) * 0.65;
+            for (b_idx, &mag) in frame.iter().enumerate() {
+                if mag < 0.03 {
+                    continue;
+                }
+                let x0 = rect.left() + b_idx as f32 * bin_w;
+                let base = if mag > 0.75 {
+                    theme::METER_WARN
+                } else if mag > 0.4 {
+                    theme::METER_SAFE
+                } else {
+                    theme::ACCENT_LILAC
+                };
+                let alpha = (mag * 0.55 * age_fade).clamp(0.02, 0.55);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(bin_w + 0.5, row_h + 0.5)),
+                    0.0,
+                    base.gamma_multiply(alpha),
+                );
+            }
+        }
+    }
+
     painter.rect_stroke(
         rect,
         6.0,
