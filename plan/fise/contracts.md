@@ -60,6 +60,12 @@ pub struct AudioAnalysisReport {
 - `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` semnalează o captură întreruptă de o limită de buffer. Câmpurile V0.1 rămân disponibile.
 - `Engine::live_waveform()` citește `Option<WaveformPeaks>` dintr-un triple buffer separat. `peaks[..len]` conține maxime absolute pentru captură, până la 2048 de valori. `frames_per_peak`, `frame_count` și `sample_rate` poziționează forma de undă pe axa timpului. `done` marchează finalul capturii, inclusiv trunchierea.
 
+## Changelog
+
+- V0.2 #1 și #1b: ID-uri stabile, comenzi de editare per track și metere fixe.
+- V0.2 #2 și #3: mix și export multitrack, plus waveform live dintr-un buffer separat.
+- V0.2 QA: `SetTrackOrder(TrackId, [u8; 5])` acceptă o permutare a ID-urilor HPF=0, Gate=1, EQ=2, De-esser=3, Comp=4. `SetTrackDeviceEnabled(TrackId, [bool; 7])` folosește aceleași ID-uri, plus Saturation=5 și Limiter=6. Ordinea și activarea se aplică pentru redare și export.
+
 ## 4. Contract AI Engineer (`ai-mixer` ↔ UI)
 
 ```rust

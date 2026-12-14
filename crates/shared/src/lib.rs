@@ -54,6 +54,8 @@ mod tests {
         round_trip(EngineCommand::SetTrackMute(track, true));
         round_trip(EngineCommand::SetTrackSolo(track, true));
         round_trip(EngineCommand::SetTrackParams(track, params));
+        round_trip(EngineCommand::SetTrackOrder(track, [1, 0, 2, 3, 4]));
+        round_trip(EngineCommand::SetTrackDeviceEnabled(track, [true; 7]));
         round_trip(EngineCommand::LoadClip(track, "clip.wav".into()));
         round_trip(EngineCommand::SetTrackEnabled(track, false));
         round_trip(MeterSnapshot {
