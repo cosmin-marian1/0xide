@@ -30,6 +30,14 @@ impl EngineBridge for AudioEngineBridge {
             .analysis_input(track)
             .map_err(|error| error.to_string())
     }
+
+    fn live_spectrum(&mut self) -> [f32; audio_engine::SPECTRUM_BINS] {
+        self.0.live_spectrum()
+    }
+
+    fn clip_waveform(&mut self, track: TrackId) -> Option<(f32, Vec<f32>)> {
+        self.0.clip_waveform(track)
+    }
 }
 
 fn main() -> eframe::Result<()> {
