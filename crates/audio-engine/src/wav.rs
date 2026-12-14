@@ -39,34 +39,34 @@ impl Beat {
         })
     }
 
-    pub(crate) fn at_rate(&self, rate: u32) -> Vec<Frame> {
+    pub(crate) fn at_rate(&self, samples: &[Frame], rate: u32) -> Vec<Frame> {
         if rate == self.sample_rate {
-            return self.samples.clone();
+            return samples.to_vec();
         }
         let ratio = f64::from(self.sample_rate) / f64::from(rate);
-        let len = (self.samples.len() as f64 / ratio).ceil() as usize;
+        let len = (samples.len() as f64 / ratio).ceil() as usize;
         (0..len)
             .map(|index| {
                 let position = index as f64 * ratio;
                 if ratio > 1.0 {
-                    return self.downsample(position, ratio);
+                    return Self::downsample(samples, position, ratio);
                 }
                 let left = position as usize;
                 let fraction = position.fract() as f32;
-                let a = self.samples[left];
-                let b = self.samples[(left + 1).min(self.samples.len() - 1)];
+                let a = samples[left];
+                let b = samples[(left + 1).min(samples.len() - 1)];
                 (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction)
             })
             .collect()
     }
     // Windowed sinc low-pass at the destination Nyquist frequency.
-    fn downsample(&self, position: f64, ratio: f64) -> Frame {
+    fn downsample(samples: &[Frame], position: f64, ratio: f64) -> Frame {
         let radius = 16.0 * ratio;
         let first = (position - radius).ceil().max(0.0) as usize;
         let last = (position + radius).floor() as usize;
         let mut sum = (0.0, 0.0);
         let mut weight_sum = 0.0;
-        for (offset, &(left, right)) in self.samples[first..=last.min(self.samples.len() - 1)]
+        for (offset, &(left, right)) in samples[first..=last.min(samples.len() - 1)]
             .iter()
             .enumerate()
         {
@@ -99,7 +99,7 @@ mod tests {
                 .collect(),
             sample_rate: 48_000,
         };
-        let resampled = beat.at_rate(24_000);
+        let resampled = beat.at_rate(&beat.samples, 24_000);
         assert_eq!(resampled.len(), 256);
         assert!(resampled
             .iter()

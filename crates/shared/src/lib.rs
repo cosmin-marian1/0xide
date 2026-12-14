@@ -6,8 +6,8 @@ pub mod params;
 pub use ai::{AiEngineerRequest, AiEngineerResponse, Provider};
 pub use analysis::AudioAnalysisReport;
 pub use engine::{
-    AuxBus, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, WaveformPeaks, MAX_TRACKS,
-    MAX_WAVEFORM_PEAKS,
+    AuxBus, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, WaveformPeaks,
+    MAX_TRACKS, MAX_WAVEFORM_PEAKS,
 };
 pub use params::{EqBand, VocalChainParams};
 
@@ -64,6 +64,10 @@ mod tests {
         round_trip(EngineCommand::SetTrackOrder(track, [1, 0, 2, 3, 4]));
         round_trip(EngineCommand::SetTrackDeviceEnabled(track, [true; 7]));
         round_trip(EngineCommand::LoadClip(track, "clip.wav".into()));
+        round_trip(EngineCommand::Seek(1.0));
+        round_trip(EngineCommand::ClearClip(track));
+        round_trip(EngineCommand::SetClipTrim(track, 1.0, 2.0));
+        round_trip(EngineCommand::DeleteClipRange(track, 1.0, 2.0));
         round_trip(EngineCommand::SetTrackEnabled(track, false));
         round_trip(MeterSnapshot {
             vocal_peak_l: 0.1,
