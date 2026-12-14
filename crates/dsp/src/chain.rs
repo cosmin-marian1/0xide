@@ -867,6 +867,22 @@ mod tests {
     }
 
     #[test]
+    fn reorder_then_process_does_not_allocate() {
+        let mut chain = VocalChain::new(FS);
+        let mut order = DEFAULT_ORDER;
+        order.swap(0, 3);
+        let mut left = vec![0.1_f32; 4096];
+        let mut right = vec![0.1_f32; 4096];
+        chain.process_stereo(&mut left, &mut right);
+
+        crate::alloc_probe::arm();
+        assert!(chain.set_order(&order));
+        chain.process_stereo(&mut left, &mut right);
+        let allocs = crate::alloc_probe::disarm();
+        assert_eq!(allocs, 0, "set_order + process_stereo allocated");
+    }
+
+    #[test]
     fn bad_sample_rate_falls_back() {
         for fs in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let chain = VocalChain::new(fs);
