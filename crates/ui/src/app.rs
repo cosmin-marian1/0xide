@@ -133,7 +133,10 @@ struct TrackView {
     muted: bool,
     solo: bool,
     clip_path: Option<PathBuf>,
+    clip_dur_sec: f32,
     waveform: Vec<f32>,
+    params: VocalChainParams,
+    active_plugins: Vec<ChainDevice>,
 }
 
 impl TrackView {
@@ -146,7 +149,18 @@ impl TrackView {
             muted: false,
             solo: false,
             clip_path: None,
+            clip_dur_sec: 0.0,
             waveform: Vec::new(),
+            params: if id == 2 { dsp::vocal() } else { dsp::neutral() },
+            active_plugins: vec![
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+                ChainDevice::Sat,
+                ChainDevice::Limiter,
+            ],
         }
     }
 }
@@ -164,10 +178,8 @@ pub struct OxideApp {
     bottom_mode: BottomMode,
     chain_order: [ChainDevice; 5],
     selected_device: ChainDevice,
-    active_plugins: Vec<ChainDevice>,
     open_plugin_windows: Vec<ChainDevice>,
     browser: FileBrowser,
-    params: VocalChainParams,
     selected_eq_band: usize,
     provider: Provider,
     model: String,
@@ -205,18 +217,8 @@ impl OxideApp {
                 ChainDevice::Comp,
             ],
             selected_device: ChainDevice::Eq,
-            active_plugins: vec![
-                ChainDevice::Hpf,
-                ChainDevice::Gate,
-                ChainDevice::Eq,
-                ChainDevice::DeEsser,
-                ChainDevice::Comp,
-                ChainDevice::Sat,
-                ChainDevice::Limiter,
-            ],
             open_plugin_windows: Vec::new(),
             browser: FileBrowser::default(),
-            params: dsp::vocal(),
             selected_eq_band: 0,
             provider: Provider::Ollama,
             model: "llama3.2".to_owned(),
@@ -244,9 +246,23 @@ impl OxideApp {
         }
     }
 
+    fn current_params(&self) -> VocalChainParams {
+        self.tracks
+            .get(self.selected_track)
+            .map(|t| t.params)
+            .unwrap_or_else(dsp::neutral)
+    }
+
+    fn current_params_mut(&mut self) -> &mut VocalChainParams {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        &mut self.tracks[idx].params
+    }
+
     fn push_vocal_params(&mut self) {
-        AiMixer::sanitize_params(&mut self.params);
-        self.send_engine(EngineCommand::UpdateVocalParams(self.params), None);
+        let mut p = self.current_params();
+        AiMixer::sanitize_params(&mut p);
+        *self.current_params_mut() = p;
+        self.send_engine(EngineCommand::UpdateVocalParams(p), None);
     }
 
     fn sync_track_gains(&mut self) {
@@ -262,9 +278,10 @@ impl OxideApp {
     }
 
     fn load_wav_into_track(&mut self, track_idx: usize, path: PathBuf) {
-        let peaks = sample_wav_preview(&path);
+        let (dur_sec, peaks) = sample_wav_preview(&path);
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.clip_path = Some(path.clone());
+            track.clip_dur_sec = dur_sec;
             track.waveform = peaks;
         }
         let name = path
@@ -311,7 +328,7 @@ impl OxideApp {
         };
         let model = self.model.trim().to_owned();
         let user_prompt = self.ai_prompt.trim().to_owned();
-        let current_params = self.params;
+        let current_params = self.current_params();
 
         let (tx, rx) = mpsc::channel();
         self.ai_busy = true;
@@ -350,7 +367,7 @@ impl OxideApp {
             self.ai_rx = None;
             match result {
                 Ok(resp) => {
-                    self.params = resp.suggested_params;
+                    *self.current_params_mut() = resp.suggested_params;
                     self.push_vocal_params();
                     self.ai_explanation = resp.explanation;
                     self.status_line = "Parametrii AI au fost aplicați".to_owned();
@@ -502,9 +519,18 @@ impl OxideApp {
         let mut timeline_x_range: Option<(f32, f32)> = None;
         let mut timeline_y_range: Option<(f32, f32)> = None;
         let track_count = self.tracks.len();
+        let px_per_sec = 48.0 * self.timeline_zoom;
+        let max_clip_dur = self
+            .tracks
+            .iter()
+            .map(|t| t.clip_dur_sec)
+            .fold(0.0_f32, f32::max);
+        let timeline_dur_sec = max_clip_dur.max(meters.playhead_sec + 10.0).max(30.0);
+        let min_lane_w = (ui.available_width() - 380.0).max(320.0);
+        let lane_w = (timeline_dur_sec * px_per_sec).max(min_lane_w);
         let scroll_h = (ui.available_height() - 34.0).max(160.0);
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("playlist_tracks_scroll")
             .max_height(scroll_h)
             .show(ui, |ui| {
@@ -608,7 +634,6 @@ impl OxideApp {
                                 );
 
                                 // Timeline lane with waveform
-                                let lane_w = (ui.available_width() - 88.0).max(160.0);
                                 let (rect, lane_resp) = ui.allocate_exact_size(
                                     Vec2::new(lane_w, 44.0),
                                     Sense::click(),
@@ -640,27 +665,26 @@ impl OxideApp {
                     }
                     ui.add_space(4.0);
                 }
-            });
 
-        // Global FL Studio-style vertical playhead line across all track lanes
-        if let (Some((x0, x1)), Some((y0, y1))) = (timeline_x_range, timeline_y_range) {
-            let px_per_sec = 48.0 * self.timeline_zoom;
-            let ph_x = x0 + (meters.playhead_sec * px_per_sec) % (x1 - x0).max(1.0);
-            let painter = ui.painter();
-            painter.line_segment(
-                [Pos2::new(ph_x, y0 - 4.0), Pos2::new(ph_x, y1)],
-                Stroke::new(2.0_f32, theme::METER_SAFE),
-            );
-            painter.add(Shape::convex_polygon(
-                vec![
-                    Pos2::new(ph_x - 5.0, y0 - 8.0),
-                    Pos2::new(ph_x + 5.0, y0 - 8.0),
-                    Pos2::new(ph_x, y0 - 1.0),
-                ],
-                theme::METER_SAFE,
-                Stroke::NONE,
-            ));
-        }
+                // Global FL Studio-style vertical playhead line across all track lanes (synced to px_per_sec)
+                if let (Some((x0, x1)), Some((y0, y1))) = (timeline_x_range, timeline_y_range) {
+                    let ph_x = (x0 + meters.playhead_sec * px_per_sec).clamp(x0, x1);
+                    let painter = ui.painter();
+                    painter.line_segment(
+                        [Pos2::new(ph_x, y0 - 4.0), Pos2::new(ph_x, y1)],
+                        Stroke::new(2.0_f32, theme::METER_SAFE),
+                    );
+                    painter.add(Shape::convex_polygon(
+                        vec![
+                            Pos2::new(ph_x - 5.0, y0 - 8.0),
+                            Pos2::new(ph_x + 5.0, y0 - 8.0),
+                            Pos2::new(ph_x, y0 - 1.0),
+                        ],
+                        theme::METER_SAFE,
+                        Stroke::NONE,
+                    ));
+                }
+            });
 
         ui.add_space(4.0);
         if ui.button("+ Add Track").clicked() {
@@ -707,27 +731,29 @@ impl OxideApp {
                 }
                 if self.bottom_mode == BottomMode::Chain {
                     if ui.small_button("Neutral").clicked() {
-                        self.params = dsp::neutral();
+                        *self.current_params_mut() = dsp::neutral();
                         self.status_line = "Preset Neutral aplicat".to_owned();
                         params_changed = true;
                     }
                     if ui.small_button("Vocal").clicked() {
-                        self.params = dsp::vocal();
+                        *self.current_params_mut() = dsp::vocal();
                         self.status_line = "Preset Vocal aplicat".to_owned();
                         params_changed = true;
                     }
-                    let bypass_label = if self.params.bypass {
+                    let is_bypassed = self.current_params().bypass;
+                    let bypass_label = if is_bypassed {
                         "A/B Bypass: ON"
                     } else {
                         "A/B Bypass: OFF"
                     };
-                    let bypass_btn = egui::Button::new(bypass_label).fill(if self.params.bypass {
+                    let bypass_btn = egui::Button::new(bypass_label).fill(if is_bypassed {
                         theme::METER_WARN.gamma_multiply(0.3)
                     } else {
                         theme::BG_WIDGET
                     });
                     if ui.add(bypass_btn).clicked() {
-                        self.params.bypass = !self.params.bypass;
+                        let p = self.current_params_mut();
+                        p.bypass = !p.bypass;
                         params_changed = true;
                     }
                 }
@@ -842,130 +868,10 @@ impl OxideApp {
 
         ui.add_space(6.0);
 
-        // Focused single-device editor
-        match self.selected_device {
-            ChainDevice::Hpf => {
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.hpf_hz, 20.0..=250.0)
-                            .logarithmic(true)
-                            .text("High-Pass Cutoff (Hz)"),
-                    )
-                    .changed();
-            }
-            ChainDevice::Gate => {
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.gate_thresh_db, -80.0..=-10.0)
-                            .text("Noise Gate Threshold (dB)"),
-                    )
-                    .changed();
-            }
-            ChainDevice::Eq => {
-                ui.columns(2, |cols| {
-                    changed |= render_eq_curve(
-                        &mut cols[0],
-                        &mut self.params,
-                        &mut self.selected_eq_band,
-                    );
-                    cols[1].horizontal(|ui| {
-                        ui.label(RichText::new("Band").strong());
-                        for idx in 0..self.params.eq_bands.len() {
-                            if ui
-                                .selectable_label(self.selected_eq_band == idx, format!("{}", idx + 1))
-                                .clicked()
-                            {
-                                self.selected_eq_band = idx;
-                            }
-                        }
-                    });
-                    let band = &mut self.params.eq_bands[self.selected_eq_band];
-                    changed |= cols[1].checkbox(&mut band.enabled, "Enabled").changed();
-                    changed |= cols[1]
-                        .add(
-                            egui::Slider::new(&mut band.freq_hz, 20.0..=20_000.0)
-                                .logarithmic(true)
-                                .text("Freq (Hz)"),
-                        )
-                        .changed();
-                    changed |= cols[1]
-                        .add(egui::Slider::new(&mut band.gain_db, -18.0..=18.0).text("Gain (dB)"))
-                        .changed();
-                    changed |= cols[1]
-                        .add(egui::Slider::new(&mut band.q, 0.3..=12.0).text("Q"))
-                        .changed();
-                });
-            }
-            ChainDevice::DeEsser => {
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.deess_freq_hz, 4_000.0..=10_000.0)
-                            .text("De-Esser Freq (Hz)"),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.deess_thresh_db, -40.0..=0.0)
-                            .text("De-Esser Thresh (dB)"),
-                    )
-                    .changed();
-            }
-            ChainDevice::Comp => {
-                ui.label(
-                    RichText::new(format!("Gain Reduction: {:.1} dB", meters.comp_gr_db))
-                        .monospace()
-                        .color(theme::METER_WARN),
-                );
-                ui.columns(2, |cols| {
-                    changed |= cols[0]
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_thresh_db, -48.0..=0.0)
-                                .text("Thresh (dB)"),
-                        )
-                        .changed();
-                    changed |= cols[0]
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_ratio, 1.0..=12.0)
-                                .text("Ratio"),
-                        )
-                        .changed();
-                    changed |= cols[0]
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_makeup_db, -6.0..=18.0)
-                                .text("Makeup (dB)"),
-                        )
-                        .changed();
-                    changed |= cols[1]
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_attack_ms, 1.0..=100.0)
-                                .text("Attack (ms)"),
-                        )
-                        .changed();
-                    changed |= cols[1]
-                        .add(
-                            egui::Slider::new(&mut self.params.comp_release_ms, 20.0..=500.0)
-                                .text("Release (ms)"),
-                        )
-                        .changed();
-                });
-            }
-            ChainDevice::Sat => {
-                changed |= ui
-                    .add(egui::Slider::new(&mut self.params.sat_drive, 0.0..=1.0).text("Drive"))
-                    .changed();
-                changed |= ui
-                    .add(egui::Slider::new(&mut self.params.sat_mix, 0.0..=1.0).text("Mix"))
-                    .changed();
-            }
-            ChainDevice::Limiter => {
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.limiter_ceiling_db, -6.0..=-0.1)
-                            .text("True-Peak Ceiling (dB)"),
-                    )
-                    .changed();
-            }
-        }
+        // Focused single-device editor (per-track params)
+        let dev = self.selected_device;
+        let _ = meters;
+        changed |= self.render_device_controls(ui, dev);
 
         changed
     }
@@ -1053,6 +959,8 @@ impl OxideApp {
                                             .strong()
                                             .color(theme::ACCENT_LILAC),
                                     );
+                                    let sel_idx =
+                                        self.selected_track.min(self.tracks.len().saturating_sub(1));
                                     ui.menu_button("+ Add", |ui| {
                                         for dev in [
                                             ChainDevice::Hpf,
@@ -1063,10 +971,10 @@ impl OxideApp {
                                             ChainDevice::Sat,
                                             ChainDevice::Limiter,
                                         ] {
-                                            if !self.active_plugins.contains(&dev)
+                                            if !self.tracks[sel_idx].active_plugins.contains(&dev)
                                                 && ui.button(dev.label()).clicked()
                                             {
-                                                self.active_plugins.push(dev);
+                                                self.tracks[sel_idx].active_plugins.push(dev);
                                                 self.open_plugin_popup(dev);
                                                 ui.close_menu();
                                             }
@@ -1075,7 +983,9 @@ impl OxideApp {
                                 });
                                 ui.add_space(4.0);
                                 let mut remove_idx = None;
-                                let plugins = self.active_plugins.clone();
+                                let sel_idx =
+                                    self.selected_track.min(self.tracks.len().saturating_sub(1));
+                                let plugins = self.tracks[sel_idx].active_plugins.clone();
                                 egui::ScrollArea::vertical()
                                     .id_salt("mixer_plugin_slots")
                                     .max_height(115.0)
@@ -1114,7 +1024,7 @@ impl OxideApp {
                                         }
                                     });
                                 if let Some(idx) = remove_idx {
-                                    let removed = self.active_plugins.remove(idx);
+                                    let removed = self.tracks[sel_idx].active_plugins.remove(idx);
                                     self.open_plugin_windows.retain(|&d| d != removed);
                                 }
                             });
@@ -1160,11 +1070,13 @@ impl OxideApp {
 
     fn render_device_controls(&mut self, ui: &mut Ui, dev: ChainDevice) -> bool {
         let mut changed = false;
+        let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        let params = &mut self.tracks[sel_idx].params;
         match dev {
             ChainDevice::Hpf => {
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.hpf_hz, 20.0..=250.0)
+                        egui::Slider::new(&mut params.hpf_hz, 20.0..=250.0)
                             .logarithmic(true)
                             .text("HPF Cutoff (Hz)"),
                     )
@@ -1173,15 +1085,15 @@ impl OxideApp {
             ChainDevice::Gate => {
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.gate_thresh_db, -80.0..=-10.0)
+                        egui::Slider::new(&mut params.gate_thresh_db, -80.0..=-10.0)
                             .text("Threshold (dB)"),
                     )
                     .changed();
             }
             ChainDevice::Eq => {
-                changed |= render_eq_curve(ui, &mut self.params, &mut self.selected_eq_band);
+                changed |= render_eq_curve(ui, params, &mut self.selected_eq_band);
                 ui.horizontal(|ui| {
-                    for idx in 0..self.params.eq_bands.len() {
+                    for idx in 0..params.eq_bands.len() {
                         if ui
                             .selectable_label(self.selected_eq_band == idx, format!("B{}", idx + 1))
                             .clicked()
@@ -1190,7 +1102,7 @@ impl OxideApp {
                         }
                     }
                 });
-                let band = &mut self.params.eq_bands[self.selected_eq_band];
+                let band = &mut params.eq_bands[self.selected_eq_band];
                 changed |= ui.checkbox(&mut band.enabled, "Enabled").changed();
                 changed |= ui
                     .add(
@@ -1209,13 +1121,13 @@ impl OxideApp {
             ChainDevice::DeEsser => {
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.deess_freq_hz, 4_000.0..=10_000.0)
+                        egui::Slider::new(&mut params.deess_freq_hz, 4_000.0..=10_000.0)
                             .text("Freq (Hz)"),
                     )
                     .changed();
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.deess_thresh_db, -40.0..=0.0)
+                        egui::Slider::new(&mut params.deess_thresh_db, -40.0..=0.0)
                             .text("Threshold (dB)"),
                     )
                     .changed();
@@ -1223,46 +1135,44 @@ impl OxideApp {
             ChainDevice::Comp => {
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.comp_thresh_db, -40.0..=0.0)
+                        egui::Slider::new(&mut params.comp_thresh_db, -40.0..=0.0)
                             .text("Threshold (dB)"),
                     )
                     .changed();
                 changed |= ui
-                    .add(egui::Slider::new(&mut self.params.comp_ratio, 1.0..=12.0).text("Ratio"))
+                    .add(egui::Slider::new(&mut params.comp_ratio, 1.0..=12.0).text("Ratio"))
                     .changed();
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.comp_attack_ms, 0.5..=80.0)
+                        egui::Slider::new(&mut params.comp_attack_ms, 0.5..=80.0)
                             .text("Attack (ms)"),
                     )
                     .changed();
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.comp_release_ms, 20.0..=500.0)
+                        egui::Slider::new(&mut params.comp_release_ms, 20.0..=500.0)
                             .text("Release (ms)"),
                     )
                     .changed();
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.comp_makeup_db, -6.0..=18.0)
+                        egui::Slider::new(&mut params.comp_makeup_db, -6.0..=18.0)
                             .text("Makeup (dB)"),
                     )
                     .changed();
             }
             ChainDevice::Sat => {
                 changed |= ui
-                    .add(
-                        egui::Slider::new(&mut self.params.sat_drive, 0.0..=1.0).text("Drive"),
-                    )
+                    .add(egui::Slider::new(&mut params.sat_drive, 0.0..=1.0).text("Drive"))
                     .changed();
                 changed |= ui
-                    .add(egui::Slider::new(&mut self.params.sat_mix, 0.0..=1.0).text("Mix"))
+                    .add(egui::Slider::new(&mut params.sat_mix, 0.0..=1.0).text("Mix"))
                     .changed();
             }
             ChainDevice::Limiter => {
                 changed |= ui
                     .add(
-                        egui::Slider::new(&mut self.params.limiter_ceiling_db, -6.0..=-0.1)
+                        egui::Slider::new(&mut params.limiter_ceiling_db, -6.0..=-0.1)
                             .text("True-Peak Ceiling (dB)"),
                     )
                     .changed();
@@ -1549,9 +1459,15 @@ fn paint_timeline_lane(
         } else {
             theme::TEXT_SECONDARY
         };
-        let step_px = (3.0 * zoom).clamp(1.5, 10.0);
+        let px_per_sec = 48.0 * zoom;
+        let clip_w = if track.clip_dur_sec > 0.0 {
+            track.clip_dur_sec * px_per_sec
+        } else {
+            track.waveform.len() as f32 * (3.0 * zoom).clamp(1.5, 10.0)
+        };
+        let n = track.waveform.len().max(1) as f32;
         for (i, &amp) in track.waveform.iter().enumerate() {
-            let x = rect.left() + 4.0 + i as f32 * step_px;
+            let x = rect.left() + (i as f32 / n) * clip_w;
             if x > rect.right() - 2.0 {
                 break;
             }
@@ -1686,15 +1602,20 @@ fn render_eq_curve(
     changed
 }
 
-fn sample_wav_preview(path: &PathBuf) -> Vec<f32> {
+fn sample_wav_preview(path: &PathBuf) -> (f32, Vec<f32>) {
     let Ok(bytes) = std::fs::read(path) else {
-        return vec![0.35; 96];
+        return (10.0, vec![0.35; 96]);
     };
     if bytes.len() <= 44 {
-        return vec![0.35; 96];
+        return (10.0, vec![0.35; 96]);
     }
+    let channels = u16::from_le_bytes([bytes[22], bytes[23]]).max(1) as f32;
+    let sample_rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]).max(1) as f32;
+    let bits_per_sample = u16::from_le_bytes([bytes[34], bytes[35]]).max(8) as f32;
     let pcm = &bytes[44..];
-    let bars = 128;
+    let bytes_per_sec = sample_rate * channels * (bits_per_sample / 8.0);
+    let dur_sec = (pcm.len() as f32 / bytes_per_sec).max(0.5);
+    let bars = ((dur_sec * 16.0) as usize).clamp(64, 2048);
     let chunk = (pcm.len() / 2 / bars).max(1);
     let mut peaks = Vec::with_capacity(bars);
     for b in 0..bars {
@@ -1709,7 +1630,7 @@ fn sample_wav_preview(path: &PathBuf) -> Vec<f32> {
         }
         peaks.push(max_val.clamp(0.04, 1.0));
     }
-    peaks
+    (dur_sec, peaks)
 }
 
 fn freq_to_x(freq_hz: f32, rect: Rect) -> f32 {
