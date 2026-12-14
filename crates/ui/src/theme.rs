@@ -47,11 +47,17 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_stroke = Stroke::new(1.0_f32, GLASS_RIM);
+    visuals.slider_trailing_fill = true;
+
     let mut style = Style {
         visuals,
+        animation_time: 0.14,
         ..Default::default()
     };
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.slider_width = 120.0;
     ctx.set_style(style);
 }

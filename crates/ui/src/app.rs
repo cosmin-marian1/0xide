@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Instant;
 
 use ai_mixer::{AiConfig, AiError, AiMixer};
 use egui::{
@@ -236,6 +237,8 @@ pub struct OxideApp {
     ai_busy: bool,
     ai_rx: Option<Receiver<Result<AiEngineerResponse, AiError>>>,
     status_line: String,
+    smoothed_meters: MeterSnapshot,
+    tap_times: Vec<Instant>,
 }
 
 impl OxideApp {
@@ -266,7 +269,9 @@ impl OxideApp {
             ai_explanation: "Apasă Analyze & Mix pentru o propunere de lanț vocal.".to_owned(),
             ai_busy: false,
             ai_rx: None,
-            status_line: "Pregătit (preset Vocal)".to_owned(),
+            status_line: "Pregătit — Space: Play/Stop · R: Rec · M/S/B: Mute/Solo/Bypass".to_owned(),
+            smoothed_meters: MeterSnapshot::default(),
+            tap_times: Vec::new(),
         };
         app.push_vocal_params();
         app
@@ -438,6 +443,150 @@ impl OxideApp {
         }
     }
 
+    fn toggle_record(&mut self, is_recording: bool) {
+        if is_recording {
+            self.send_engine(
+                EngineCommand::StopRecord,
+                Some("Înregistrare oprită".to_owned()),
+            );
+        } else {
+            let is_vocal = self
+                .tracks
+                .get(self.selected_track)
+                .is_some_and(|t| t.kind == TrackKind::Vocal);
+            if is_vocal {
+                let idx = self.selected_track;
+                let name = self.tracks[idx].name.clone();
+                match self
+                    .engine
+                    .send(EngineCommand::StartTrackRecord(TrackId(idx as u32)))
+                {
+                    Ok(()) => {
+                        self.tracks[idx].waveform.clear();
+                        self.tracks[idx].clip_dur_sec = 0.0;
+                        self.status_line = format!("Înregistrare activă pe {name}");
+                    }
+                    Err(err) => {
+                        self.status_line = format!("Eroare engine: {err}");
+                    }
+                }
+            } else {
+                self.status_line =
+                    "Selectează un track de tip VOC (sau comută AUD → VOC) pentru înregistrare."
+                        .to_owned();
+            }
+        }
+    }
+
+    fn handle_tap_tempo(&mut self) {
+        let now = Instant::now();
+        if self
+            .tap_times
+            .last()
+            .is_some_and(|prev| now.duration_since(*prev).as_secs_f32() > 2.0)
+        {
+            self.tap_times.clear();
+        }
+        self.tap_times.push(now);
+        if self.tap_times.len() > 5 {
+            self.tap_times.remove(0);
+        }
+        if self.tap_times.len() >= 2 {
+            let total = self
+                .tap_times
+                .last()
+                .unwrap()
+                .duration_since(self.tap_times[0])
+                .as_secs_f32();
+            let intervals = (self.tap_times.len() - 1) as f32;
+            if total > 0.05 {
+                let bpm = (60.0 * intervals / total).clamp(40.0, 240.0);
+                self.bpm = (bpm * 2.0).round() / 2.0;
+                self.status_line = format!("Tap Tempo: {:.1} BPM", self.bpm);
+            }
+        }
+    }
+
+    fn smooth_meters(&mut self, raw: MeterSnapshot) -> (MeterSnapshot, bool) {
+        let mut s = raw;
+        let mut active = false;
+        let mut step = |prev: f32, target: f32| -> f32 {
+            let next = smooth_meter_val(prev, target);
+            if next > 0.002 {
+                active = true;
+            }
+            next
+        };
+        s.beat_peak_l = step(self.smoothed_meters.beat_peak_l, raw.beat_peak_l);
+        s.beat_peak_r = step(self.smoothed_meters.beat_peak_r, raw.beat_peak_r);
+        s.vocal_peak_l = step(self.smoothed_meters.vocal_peak_l, raw.vocal_peak_l);
+        s.vocal_peak_r = step(self.smoothed_meters.vocal_peak_r, raw.vocal_peak_r);
+        for i in 0..MAX_TRACKS {
+            s.tracks[i].peak_l = step(self.smoothed_meters.tracks[i].peak_l, raw.tracks[i].peak_l);
+            s.tracks[i].peak_r = step(self.smoothed_meters.tracks[i].peak_r, raw.tracks[i].peak_r);
+        }
+        self.smoothed_meters = s;
+        (s, active)
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, meters: MeterSnapshot) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let (space, rec, mute, solo, bypass, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::R),
+                i.key_pressed(egui::Key::M),
+                i.key_pressed(egui::Key::S),
+                i.key_pressed(egui::Key::B),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if space {
+            if meters.is_playing {
+                self.send_engine(EngineCommand::Stop, Some("Oprit (Space)".to_owned()));
+            } else {
+                self.send_engine(EngineCommand::Play, Some("Redare pornită (Space)".to_owned()));
+            }
+        }
+        if rec {
+            self.toggle_record(meters.is_recording);
+        }
+        if mute {
+            if let Some(t) = self.tracks.get_mut(self.selected_track) {
+                t.muted = !t.muted;
+                let name = t.name.clone();
+                let m = t.muted;
+                self.sync_track_gains();
+                self.status_line = format!("{name}: Mute {}", if m { "ON" } else { "OFF" });
+            }
+        }
+        if solo {
+            if let Some(t) = self.tracks.get_mut(self.selected_track) {
+                t.solo = !t.solo;
+                let name = t.name.clone();
+                let s = t.solo;
+                self.sync_track_gains();
+                self.status_line = format!("{name}: Solo {}", if s { "ON" } else { "OFF" });
+            }
+        }
+        if bypass {
+            let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+            if let Some(t) = self.tracks.get_mut(idx) {
+                t.params.bypass = !t.params.bypass;
+                let b = t.params.bypass;
+                let name = t.name.clone();
+                self.push_track_params(idx);
+                self.status_line = format!("{name}: A/B Bypass {}", if b { "ON" } else { "OFF" });
+            }
+        }
+        if esc {
+            self.ai_drawer_open = false;
+            self.sidebar_open = false;
+        }
+    }
+
     fn render_transport(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
         ui.horizontal(|ui| {
             ui.label(
@@ -448,69 +597,54 @@ impl OxideApp {
             );
             ui.separator();
 
-            let play_btn = egui::Button::new(if meters.is_playing { "Playing" } else { "Play" })
-                .fill(if meters.is_playing {
-                    theme::METER_SAFE.gamma_multiply(0.3)
-                } else {
-                    theme::BG_WIDGET
-                });
-            if ui.add(play_btn).clicked() {
+            let play_btn = egui::Button::new(if meters.is_playing {
+                "▶ Playing"
+            } else {
+                "▶ Play"
+            })
+            .fill(if meters.is_playing {
+                theme::METER_SAFE.gamma_multiply(0.3)
+            } else {
+                theme::BG_WIDGET
+            });
+            if ui
+                .add(play_btn)
+                .on_hover_text("Play / Pause (Space)")
+                .clicked()
+            {
                 self.send_engine(EngineCommand::Play, Some("Redare pornită".to_owned()));
             }
 
-            if ui.button("Stop").clicked() {
+            if ui
+                .button("■ Stop")
+                .on_hover_text("Stop (Space)")
+                .clicked()
+            {
                 self.send_engine(EngineCommand::Stop, Some("Oprit".to_owned()));
             }
 
             let rec_btn = egui::Button::new(if meters.is_recording {
-                "Stop Rec"
+                "■ Stop Rec"
             } else {
-                "Record"
+                "● Record"
             })
             .fill(if meters.is_recording {
                 theme::METER_HOT.gamma_multiply(0.35)
             } else {
                 theme::BG_WIDGET
             });
-            if ui.add(rec_btn).clicked() {
-                if meters.is_recording {
-                    self.send_engine(
-                        EngineCommand::StopRecord,
-                        Some("Înregistrare oprită".to_owned()),
-                    );
-                } else {
-                    let is_vocal = self
-                        .tracks
-                        .get(self.selected_track)
-                        .is_some_and(|t| t.kind == TrackKind::Vocal);
-                    if is_vocal {
-                        let idx = self.selected_track;
-                        let name = self.tracks[idx].name.clone();
-                        match self
-                            .engine
-                            .send(EngineCommand::StartTrackRecord(TrackId(idx as u32)))
-                        {
-                            Ok(()) => {
-                                self.tracks[idx].waveform.clear();
-                                self.tracks[idx].clip_dur_sec = 0.0;
-                                self.status_line = format!("Înregistrare activă pe {name}");
-                            }
-                            Err(err) => {
-                                self.status_line = format!("Eroare engine: {err}");
-                            }
-                        }
-                    } else {
-                        self.status_line =
-                            "Selectează un track de tip VOC (sau comută AUD → VOC) pentru înregistrare."
-                                .to_owned();
-                    }
-                }
+            if ui
+                .add(rec_btn)
+                .on_hover_text("Record pe track-ul VOC selectat (R)")
+                .clicked()
+            {
+                self.toggle_record(meters.is_recording);
             }
 
             let mon_label = if self.input_monitoring {
-                "Input Monitor: ON"
+                "Monitor: ON"
             } else {
-                "Input Monitor: OFF"
+                "Monitor: OFF"
             };
             let mon_btn = egui::Button::new(mon_label).fill(if self.input_monitoring {
                 theme::METER_WARN.gamma_multiply(0.35)
@@ -537,25 +671,49 @@ impl OxideApp {
             }
 
             ui.separator();
-            ui.label(RichText::new("BPM").color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new("BPM").small().color(theme::TEXT_SECONDARY));
             ui.add(
                 egui::DragValue::new(&mut self.bpm)
                     .range(40.0..=240.0)
                     .speed(0.5)
                     .max_decimals(1),
             );
+            if ui
+                .small_button("Tap")
+                .on_hover_text("Apasă ritmic de 2–4 ori pentru Tap Tempo")
+                .clicked()
+            {
+                self.handle_tap_tempo();
+            }
 
             ui.separator();
             let mins = (meters.playhead_sec / 60.0).floor() as u32;
             let secs = meters.playhead_sec % 60.0;
-            ui.label(
-                RichText::new(format!("{mins:02}:{secs:04.1}"))
-                    .monospace()
-                    .color(theme::TEXT_PRIMARY),
-            );
+            let bar_beat = format_bar_beat(meters.playhead_sec, self.bpm);
+            Frame::new()
+                .fill(theme::BG_GLASS_DEEP)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(bar_beat)
+                                .monospace()
+                                .strong()
+                                .color(theme::ACCENT_LILAC),
+                        );
+                        ui.label(RichText::new("·").color(theme::TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(format!("{mins:02}:{secs:04.1}"))
+                                .monospace()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                    });
+                });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ai_btn = egui::Button::new("AI Engineer").fill(if self.ai_drawer_open {
+                let ai_btn = egui::Button::new("✦ AI Engineer").fill(if self.ai_drawer_open {
                     theme::ACCENT_LILAC_DIM
                 } else {
                     theme::BG_WIDGET
@@ -571,7 +729,7 @@ impl OxideApp {
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.export_path)
-                        .desired_width(140.0)
+                        .desired_width(132.0)
                         .hint_text("export.wav"),
                 );
             });
@@ -1496,7 +1654,9 @@ impl OxideApp {
 impl eframe::App for OxideApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_ai_result();
-        let meters = self.engine.meters();
+        let raw_meters = self.engine.meters();
+        let (meters, meters_active) = self.smooth_meters(raw_meters);
+        self.handle_shortcuts(ctx, meters);
 
         // Pull live recording waveform from engine (#3 / C3)
         if let Some(live) = self.engine.live_waveform() {
@@ -1653,8 +1813,8 @@ impl eframe::App for OxideApp {
 
         self.render_plugin_popups(ctx);
 
-        if meters.is_playing || self.ai_busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        if meters.is_playing || meters.is_recording || self.ai_busy || meters_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
 }
@@ -1974,6 +2134,29 @@ fn y_to_gain(y: f32, rect: Rect) -> f32 {
     norm * 36.0 - 18.0
 }
 
+fn smooth_meter_val(prev: f32, target: f32) -> f32 {
+    let target = target.clamp(0.0, 1.0);
+    let next = if target >= prev {
+        prev + (target - prev) * 0.65
+    } else {
+        prev * 0.84 + target * 0.16
+    };
+    if next < 0.001 {
+        0.0
+    } else {
+        next
+    }
+}
+
+fn format_bar_beat(playhead_sec: f32, bpm: f32) -> String {
+    let beats_per_sec = (bpm.max(20.0)) / 60.0;
+    let total_beats = (playhead_sec.max(0.0) * beats_per_sec).floor() as u32;
+    let bar = total_beats / 4 + 1;
+    let beat = total_beats % 4 + 1;
+    let sub = ((playhead_sec.max(0.0) * beats_per_sec).fract() * 4.0).floor() as u32 + 1;
+    format!("{bar:02}:{beat}.{sub}")
+}
+
 fn db_to_lin(db: f32) -> f32 {
     if db <= -90.0 {
         0.0
@@ -2042,5 +2225,19 @@ mod tests {
         assert!((dur - 1.0).abs() < 0.01);
         assert!(!peaks.is_empty());
         assert!((peaks[0] - 0.75).abs() < 0.02);
+    }
+
+    #[test]
+    fn meter_smoothing_attacks_fast_and_releases_smoothly() {
+        let risen = smooth_meter_val(0.0, 1.0);
+        assert!(risen > 0.6);
+        let decayed = smooth_meter_val(1.0, 0.0);
+        assert!(decayed > 0.7 && decayed < 0.9);
+    }
+
+    #[test]
+    fn bar_beat_formatting_matches_bpm() {
+        assert_eq!(format_bar_beat(0.0, 120.0), "01:1.1");
+        assert_eq!(format_bar_beat(2.0, 120.0), "02:1.1");
     }
 }
