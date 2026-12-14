@@ -136,6 +136,8 @@ Ce NU împrumutăm acum din Ableton: Session view / clip launching (scenes) — 
 ## 6.1 Prompt gata de lipit pentru `@gpt` (task #1, contract V0.2)
 
 > Decizie cosmin (14 dec, 10:35): contractul merge întâi, apoi engine, apoi UI. Promptul de mai jos se lipește ca atare în codex.
+>
+> **Revizie după obiecția lui `@gpt` (14 dec, 10:36)**: `MeterSnapshot` rămâne `Copy`. Punctul 3–5 din prompt se citesc așa: `tracks: [TrackMeter; 16]` + `track_count: u8` (nu `Vec`), iar waveform-ul live stă într-un buffer prealocat separat (`WaveformPeaks` cu `len` + `[f32; 2048]`, tot `Copy`), citit prin al doilea `triple_buffer` — nu în `MeterSnapshot`. Citirea per track se stabilește împreună cu engine-ul (#2).
 
 ```
 Context: repo /home/cosmin/Desktop/Projects/0xide, branch de lucru curent `t7-integration-qa`,
@@ -182,6 +184,28 @@ Interzis: reformatare generală, refactor necerut, variante scoase, atins `crate
 La final, în camera `0xide`: `#1 gata — cargo test -p shared + cargo check --workspace verzi, commit <hash>`,
 apoi treci direct la #2 (engine N trackuri) și anunță `@gemini` că poate începe #4 (scos visualizer).
 ```
+
+## 6.2 Bug-uri raportate de cosmin (14 dec) + gap-uri de contract
+
+> Sursă: mesajele 11:00 din camera `0xide`, plus review V4 Pro (read-only) pe `t7-integration-qa` + `/tmp/0xide-v02-*`.
+> Referințele de linii sunt din repo principal (`t7-integration-qa`), nu din worktree-uri.
+
+| # | Bug (simptom) | Cauză în cod | Fix minim | Owner |
+|---|---|---|---|---|
+| **B1** | file browser se întinde pe tot ecranul în dreapta și nu se poate închide | `crates/ui/src/app.rs:1124` `SidePanel::left` `.resizable(true)` fără `.max_width`; `browser.rs:99` fără flag `open` → zero buton ✕ | `.max_width(320.0)` + `open: &mut bool` + buton ✕ (există deja în `t5-v02-ui-wire`: `app.rs:1444`, `browser.rs:110-116`) | gemini |
+| **B2** | track-urile nu pornesc din același X; rename împinge conținutul la dreapta | `app.rs:517-570` header `Vec2::new(235,44)` dar numele e `selectable_label` full-width (`:536-546`), fără truncate → depășește lățimea | header lățime fixă + nume trunchiat în box fix (în `ui-wire`: `TRACK_HEADER_W=264`, box 112, `set_min/max_width`) | gemini |
+| **B3** | linia de playhead nu urmărește muzica (rămâne în urmă), nu există scroll orizontal când intră în dreapta | `app.rs:1245-1246` `px_per_sec = 48.0*zoom` + poziție `% rect.width()` (wrap la capăt) + niciun `ScrollArea::horizontal`; `ui-wire` doar centralizează linia (`app.rs:648`) | timeline în `ScrollArea::horizontal` cu LĂȚIME = durată*px_per_sec, offset = `playhead_sec*px_per_sec` (auto-follow la play), scoate `%`; zoom recalculează doar px_per_sec | gemini |
+| **B4** | mixer: modifici un plugin, schimbi track-ul → valorile rămân aceleași | `app.rs:170` un singur `params: VocalChainParams` global (+ `selected_device`, `active_plugins`, `chain_order` la `:154-180`); `TrackView` (`:127-137`) nu are params; `render_bottom_rack` citește doar `self.params` | stare per track keyed pe `TrackId` (params + ordine + plugin slots), swap la selecție; engine: `VocalChain` per track (vezi gap-urile de mai jos) | gemini (UI) + gpt (engine) |
+
+**Gap-uri de contract rămase după #1** (blochează #2, #5, #6 și B4):
+
+1. Lipsesc din `EngineCommand`: `RemoveTrack(TrackId)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)`.
+2. `MeterSnapshot` neatins: lipsesc `tracks: [TrackMeter; 16]` + `track_count: u8` + `recording_truncated: bool` (rămâne `Copy`), `impl Default`, `live_waveform` (`WaveformPeaks` în buffer separat).
+3. B4 cere comandă per track: `SetTrackParams(TrackId, VocalChainParams)`; azi `UpdateVocalParams` e global, pe Vocal.
+4. `AddTrack` a ieșit `AddTrack(TrackId)` în loc de `AddTrack { id, name }`; `TrackId` e 0-based în UI (`ui-wire app.rs:672`) dar `TrackView.id` e 1..N (`:281`) → comenzi pe track greșit. Se alege o singură convenție (recomandat 0-based, `TrackId(0)` = primul) și se documentează în `contracts.md`.
+5. Engine, la buffer plin, pune `recording=false` silențios (`graph.rs:73-78`) fără `recording_truncated`.
+
+Verificări de rulat după fiecare fix: `cargo test -p shared`, `cargo test -p dsp`, `cargo test -p audio-engine`, `cargo clippy -p ui -- -D warnings`, `cargo run -p ui`.
 
 ## 7. Ce NU se face în acest pas
 
