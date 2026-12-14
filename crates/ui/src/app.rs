@@ -9,7 +9,7 @@ use egui::{
 };
 use shared::{
     AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider, TrackId,
-    VocalChainParams, WaveformPeaks,
+    TrackKind, VocalChainParams, WaveformPeaks,
 };
 
 use crate::browser::FileBrowser;
@@ -42,7 +42,7 @@ impl EngineBridge for MockEngineBridge {
                 self.is_recording = false;
                 self.playhead_sec = 0.0;
             }
-            EngineCommand::StartRecord => {
+            EngineCommand::StartRecord | EngineCommand::StartTrackRecord(_) => {
                 self.is_playing = true;
                 self.is_recording = true;
             }
@@ -61,7 +61,9 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::SetTrackSolo(_, _)
             | EngineCommand::SetTrackParams(_, _)
             | EngineCommand::SetTrackOrder(_, _)
-            | EngineCommand::SetTrackDeviceEnabled(_, _) => {}
+            | EngineCommand::SetTrackDeviceEnabled(_, _)
+            | EngineCommand::SetTrackKind(_, _)
+            | EngineCommand::SetInputMonitoring(_) => {}
         }
         Ok(())
     }
@@ -147,18 +149,10 @@ impl ChainDevice {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrackKind {
-    Audio,
-    Vocal,
-}
-
-impl TrackKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Audio => "AUD",
-            Self::Vocal => "VOC",
-        }
+fn track_kind_label(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Audio => "AUD",
+        TrackKind::Vocal => "VOC",
     }
 }
 
@@ -221,6 +215,7 @@ impl TrackView {
 pub struct OxideApp {
     engine: Box<dyn EngineBridge>,
     bpm: f32,
+    input_monitoring: bool,
     export_path: String,
     tracks: Vec<TrackView>,
     selected_track: usize,
@@ -248,6 +243,7 @@ impl OxideApp {
         let mut app = Self {
             engine,
             bpm: 128.0,
+            input_monitoring: false,
             export_path: "export_mix.wav".to_owned(),
             tracks: vec![
                 TrackView::new(1, "Track 1 (Beat)"),
@@ -484,14 +480,55 @@ impl OxideApp {
                         Some("Înregistrare oprită".to_owned()),
                     );
                 } else {
-                    if let Some(vocal) = self.tracks.get_mut(1) {
-                        vocal.waveform.clear();
+                    let target_idx = self
+                        .tracks
+                        .get(self.selected_track)
+                        .filter(|t| t.kind == TrackKind::Vocal)
+                        .map(|_| self.selected_track)
+                        .or_else(|| self.tracks.iter().position(|t| t.kind == TrackKind::Vocal));
+                    if let Some(idx) = target_idx {
+                        self.tracks[idx].waveform.clear();
+                        self.tracks[idx].clip_dur_sec = 0.0;
+                        let name = self.tracks[idx].name.clone();
+                        self.send_engine(
+                            EngineCommand::StartTrackRecord(TrackId(idx as u32)),
+                            Some(format!("Înregistrare activă pe {name}")),
+                        );
+                    } else {
+                        self.status_line =
+                            "Niciun track de tip VOC — comută un track pe VOC pentru înregistrare."
+                                .to_owned();
                     }
-                    self.send_engine(
-                        EngineCommand::StartRecord,
-                        Some("Înregistrare activă".to_owned()),
-                    );
                 }
+            }
+
+            let mon_label = if self.input_monitoring {
+                "Input Monitor: ON"
+            } else {
+                "Input Monitor: OFF"
+            };
+            let mon_btn = egui::Button::new(mon_label).fill(if self.input_monitoring {
+                theme::METER_WARN.gamma_multiply(0.35)
+            } else {
+                theme::BG_WIDGET
+            });
+            if ui
+                .add(mon_btn)
+                .on_hover_text(
+                    "Monitorizare microfon în căști (implicit OFF — pornește doar cu căști izolate ca să eviți microfonia)",
+                )
+                .clicked()
+            {
+                self.input_monitoring = !self.input_monitoring;
+                let on = self.input_monitoring;
+                self.send_engine(
+                    EngineCommand::SetInputMonitoring(on),
+                    Some(if on {
+                        "⚠ Input Monitor PORNIT (risc de microfonie fără căști izolate)".to_owned()
+                    } else {
+                        "Input Monitor oprit".to_owned()
+                    }),
+                );
             }
 
             ui.separator();
@@ -579,6 +616,7 @@ impl OxideApp {
 
         let mut gain_changed = false;
         let mut toggled_enabled: Option<(TrackId, bool)> = None;
+        let mut toggled_kind: Option<(TrackId, TrackKind)> = None;
         let mut timeline_x_range: Option<(f32, f32)> = None;
         let mut timeline_y_range: Option<(f32, f32)> = None;
         let track_count = self.tracks.len();
@@ -646,7 +684,7 @@ impl OxideApp {
                                             }
 
                                             let kind_btn = egui::Button::new(
-                                                RichText::new(track.kind.label())
+                                                RichText::new(track_kind_label(track.kind))
                                                     .small()
                                                     .strong()
                                                     .color(if track.kind == TrackKind::Vocal {
@@ -666,6 +704,8 @@ impl OxideApp {
                                                     TrackKind::Audio => TrackKind::Vocal,
                                                     TrackKind::Vocal => TrackKind::Audio,
                                                 };
+                                                toggled_kind =
+                                                    Some((TrackId(idx as u32), track.kind));
                                             }
 
                                             ui.allocate_ui_with_layout(
@@ -822,6 +862,7 @@ impl OxideApp {
                 EngineCommand::AddTrack {
                     id: TrackId(track_idx as u32),
                     name,
+                    kind: TrackKind::Audio,
                 },
                 Some(format!("Track {next_id} adăugat")),
             );
@@ -829,6 +870,10 @@ impl OxideApp {
 
         if let Some((tid, en)) = toggled_enabled {
             self.send_engine(EngineCommand::SetTrackEnabled(tid, en), None);
+        }
+
+        if let Some((tid, kind)) = toggled_kind {
+            self.send_engine(EngineCommand::SetTrackKind(tid, kind), None);
         }
 
         if gain_changed {
