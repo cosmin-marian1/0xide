@@ -218,4 +218,51 @@ mod tests {
         let allocs = crate::alloc_probe::disarm();
         assert_eq!(allocs, 0, "reverb process allocated");
     }
+
+    #[test]
+    fn larger_room_has_longer_tail() {
+        let tail_energy = |room: f32| -> f32 {
+            let mut rv = Reverb::new(48_000.0);
+            rv.set(room, 0.1, 1.0);
+            rv.process(1.0, 1.0);
+            let mut late = 0.0_f32;
+            for i in 1..96_000 {
+                let (l, r) = rv.process(0.0, 0.0);
+                if i >= 48_000 {
+                    late += l * l + r * r;
+                }
+            }
+            late
+        };
+        let short = tail_energy(0.1);
+        let long = tail_energy(0.95);
+        assert!(long > short * 2.0, "short={short}, long={long}");
+    }
+
+    #[test]
+    fn stereo_output_is_decorrelated() {
+        let mut rv = Reverb::new(48_000.0);
+        rv.set(0.8, 0.2, 1.0);
+        rv.process(1.0, 1.0);
+        let mut diff = 0.0_f32;
+        for _ in 0..10_000 {
+            let (l, r) = rv.process(0.0, 0.0);
+            diff += (l - r).abs();
+        }
+        assert!(diff > 1.0e-3, "reverb stereo channels should differ: {diff}");
+    }
+
+    #[test]
+    fn extreme_params_stay_bounded() {
+        let mut rv = Reverb::new(96_000.0);
+        rv.set(10.0, -5.0, 5.0);
+        let mut peak = 0.0_f32;
+        for i in 0..200_000 {
+            let x = if i < 10_000 { 1.0 } else { 0.0 };
+            let (l, r) = rv.process(x, -x);
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak < 4.0, "reverb runaway: peak={peak}");
+    }
 }

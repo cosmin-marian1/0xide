@@ -153,4 +153,63 @@ mod tests {
         let allocs = crate::alloc_probe::disarm();
         assert_eq!(allocs, 0, "delay process allocated");
     }
+
+    #[test]
+    fn delay_time_scales_with_sample_rate() {
+        let mut d = Delay::new(44_100.0);
+        d.set(10.0, 0.0, 1.0); // 441 samples
+        d.process(1.0, 0.0);
+        let mut hit = None;
+        for i in 1..1000 {
+            let (l, _) = d.process(0.0, 0.0);
+            if l.abs() > 0.5 && hit.is_none() {
+                hit = Some(i);
+            }
+        }
+        assert_eq!(hit, Some(441));
+    }
+
+    #[test]
+    fn feedback_is_clamped_and_stable() {
+        let mut d = Delay::new(48_000.0);
+        d.set(1.0, 100.0, 5.0); // feedback clamps to 0.95, mix to 1.0
+        let mut peak = 0.0_f32;
+        for _ in 0..200_000 {
+            let (l, r) = d.process(1.0, 1.0);
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak < 25.0, "delay runaway: peak={peak}");
+    }
+
+    #[test]
+    fn time_is_clamped_to_valid_range() {
+        let mut d = Delay::new(48_000.0);
+        d.set(0.0, 0.0, 1.0); // clamps to 1 ms = 48 samples
+        d.process(1.0, 0.0);
+        let mut hit = None;
+        for i in 1..200 {
+            let (l, _) = d.process(0.0, 0.0);
+            if l.abs() > 0.5 && hit.is_none() {
+                hit = Some(i);
+            }
+        }
+        assert_eq!(hit, Some(48));
+    }
+
+    #[test]
+    fn stereo_channels_are_independent() {
+        let mut d = Delay::new(48_000.0);
+        d.set(5.0, 0.0, 1.0);
+        d.process(0.8, -0.4);
+        let mut max_l = 0.0_f32;
+        let mut max_r = 0.0_f32;
+        for _ in 0..500 {
+            let (l, r) = d.process(0.0, 0.0);
+            max_l = max_l.max(l.abs());
+            max_r = max_r.max(r.abs());
+        }
+        assert!((max_l - 0.8).abs() < 1.0e-5, "max_l={max_l}");
+        assert!((max_r - 0.4).abs() < 1.0e-5, "max_r={max_r}");
+    }
 }
