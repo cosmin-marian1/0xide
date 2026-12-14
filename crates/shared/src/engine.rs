@@ -27,6 +27,8 @@ pub enum EngineCommand {
     SetTrackMute(TrackId, bool),
     SetTrackSolo(TrackId, bool),
     SetTrackParams(TrackId, VocalChainParams),
+    SetTrackOrder(TrackId, [u8; 5]),
+    SetTrackDeviceEnabled(TrackId, [bool; 7]),
 }
 
 pub const MAX_TRACKS: usize = 16;
