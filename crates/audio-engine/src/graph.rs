@@ -59,6 +59,9 @@ pub(crate) struct RenderTrack {
     pub(crate) settings: Settings,
     pub(crate) chain: VocalChain,
     meter: TrackMeter,
+    current_gain: f32,
+    gain_step: f32,
+    gain_frames_remaining: u32,
 }
 
 impl RenderTrack {
@@ -73,6 +76,9 @@ impl RenderTrack {
             frames,
             settings,
             chain,
+            current_gain: settings.gain,
+            gain_step: 0.0,
+            gain_frames_remaining: 0,
             meter: TrackMeter {
                 id,
                 ..TrackMeter::default()
@@ -117,6 +123,15 @@ impl Mixer {
         let mut mix = (0.0, 0.0);
         for (slot, track) in self.tracks.iter_mut().enumerate() {
             let Some(track) = track else { continue };
+            let settings = track.settings;
+            if track.gain_frames_remaining > 0 {
+                track.gain_frames_remaining -= 1;
+                track.current_gain = if track.gain_frames_remaining == 0 {
+                    settings.gain
+                } else {
+                    track.current_gain + track.gain_step
+                };
+            }
             if hidden_slot == Some(slot) {
                 continue;
             }
@@ -126,10 +141,9 @@ impl Mixer {
                 (0.0, 0.0)
             };
             let (left, right) = track.chain.process_frame(left, right);
-            let settings = track.settings;
             if settings.enabled && !settings.mute && (!soloed || settings.solo) {
-                let left = left * settings.gain;
-                let right = right * settings.gain;
+                let left = left * track.current_gain;
+                let right = right * track.current_gain;
                 mix.0 += left;
                 mix.1 += right;
                 track.meter.peak_l = track.meter.peak_l.max(left.abs());
@@ -142,6 +156,8 @@ impl Mixer {
     fn reset(&mut self) {
         for track in self.tracks.iter_mut().flatten() {
             track.chain.reset();
+            track.current_gain = track.settings.gain;
+            track.gain_frames_remaining = 0;
         }
     }
 }
@@ -294,6 +310,12 @@ impl Graph {
                         }
                         if track.settings.device_enabled != settings.device_enabled {
                             track.chain.set_device_mask(settings.device_enabled);
+                        }
+                        if track.settings.gain != settings.gain {
+                            // Ramp over 5 ms, including when a new value interrupts a ramp.
+                            let frames = (self.sample_rate / 200).max(1);
+                            track.gain_step = (settings.gain - track.current_gain) / frames as f32;
+                            track.gain_frames_remaining = frames;
                         }
                         track.settings = settings;
                     }
@@ -487,6 +509,29 @@ mod tests {
         }
         assert!(matches!(take.pop().unwrap(), Capture::Truncated));
         assert!(peaks.read().unwrap().done);
+
+        let settings = Settings::default();
+        let track = RenderTrack::new(TrackId(0), vec![(0.5, 0.5); 512], settings, 48_000);
+        assert!(commands
+            .push(Control::Replace(0, Some(Box::new(track))))
+            .is_ok());
+        assert!(commands.push(Control::Replace(1, None)).is_ok());
+        assert!(commands.push(Control::Replace(2, None)).is_ok());
+        assert!(commands.push(Control::Play).is_ok());
+        graph.render(&mut output, 2);
+        assert_eq!(output, [0.5, 0.5]);
+
+        let quiet = Settings {
+            gain: 0.0,
+            ..settings
+        };
+        assert!(commands.push(Control::Settings(0, quiet)).is_ok());
+        let mut ramp = [0.0_f32; 480];
+        graph.render(&mut ramp, 2);
+        assert!((ramp[0] - 0.5 * (239.0 / 240.0)).abs() < 1e-6);
+        assert!(ramp.chunks_exact(2).all(|frame| frame[0] == frame[1]));
+        assert!(ramp.iter().is_sorted_by(|a, b| a >= b));
+        assert_eq!(ramp[478..], [0.0, 0.0]);
     }
 }
 
