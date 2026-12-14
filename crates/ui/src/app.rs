@@ -480,23 +480,29 @@ impl OxideApp {
                         Some("Înregistrare oprită".to_owned()),
                     );
                 } else {
-                    let target_idx = self
+                    let is_vocal = self
                         .tracks
                         .get(self.selected_track)
-                        .filter(|t| t.kind == TrackKind::Vocal)
-                        .map(|_| self.selected_track)
-                        .or_else(|| self.tracks.iter().position(|t| t.kind == TrackKind::Vocal));
-                    if let Some(idx) = target_idx {
-                        self.tracks[idx].waveform.clear();
-                        self.tracks[idx].clip_dur_sec = 0.0;
+                        .is_some_and(|t| t.kind == TrackKind::Vocal);
+                    if is_vocal {
+                        let idx = self.selected_track;
                         let name = self.tracks[idx].name.clone();
-                        self.send_engine(
-                            EngineCommand::StartTrackRecord(TrackId(idx as u32)),
-                            Some(format!("Înregistrare activă pe {name}")),
-                        );
+                        match self
+                            .engine
+                            .send(EngineCommand::StartTrackRecord(TrackId(idx as u32)))
+                        {
+                            Ok(()) => {
+                                self.tracks[idx].waveform.clear();
+                                self.tracks[idx].clip_dur_sec = 0.0;
+                                self.status_line = format!("Înregistrare activă pe {name}");
+                            }
+                            Err(err) => {
+                                self.status_line = format!("Eroare engine: {err}");
+                            }
+                        }
                     } else {
                         self.status_line =
-                            "Niciun track de tip VOC — comută un track pe VOC pentru înregistrare."
+                            "Selectează un track de tip VOC (sau comută AUD → VOC) pentru înregistrare."
                                 .to_owned();
                     }
                 }
@@ -1462,8 +1468,8 @@ impl eframe::App for OxideApp {
         self.poll_ai_result();
         let meters = self.engine.meters();
 
-        // Pull live recording waveform from engine (#3)
-        if let Some(live) = self.engine.live_waveform().filter(|w| w.len > 0) {
+        // Pull live recording waveform from engine (#3 / C3)
+        if let Some(live) = self.engine.live_waveform() {
             let tid = live.track.0 as usize;
             if let Some(track) = self.tracks.get_mut(tid) {
                 let count = live.len.min(live.peaks.len());
@@ -1474,11 +1480,16 @@ impl eframe::App for OxideApp {
                 }
             }
         } else if meters.is_recording {
-            if let Some(vocal) = self.tracks.get_mut(1) {
+            let idx = self.selected_track;
+            if let Some(track) = self
+                .tracks
+                .get_mut(idx)
+                .filter(|t| t.kind == TrackKind::Vocal)
+            {
                 let peak = meters.vocal_peak_l.max(meters.vocal_peak_r).clamp(0.02, 1.0);
-                vocal.waveform.push(peak);
-                if vocal.waveform.len() > 2048 {
-                    vocal.waveform.remove(0);
+                track.waveform.push(peak);
+                if track.waveform.len() > 2048 {
+                    track.waveform.remove(0);
                 }
             }
         }
