@@ -209,8 +209,6 @@ impl OxideApp {
             tracks: vec![
                 TrackView::new(1, "Track 1 (Beat)"),
                 TrackView::new(2, "Track 2 (Vocal)"),
-                TrackView::new(3, "Track 3"),
-                TrackView::new(4, "Track 4"),
             ],
             selected_track: 1,
             timeline_zoom: 1.0,
@@ -565,11 +563,7 @@ impl OxideApp {
             .show(ui, |ui| {
                 for idx in 0..track_count {
                     let is_selected = self.selected_track == idx;
-                    let (peak_l, peak_r) = match idx {
-                        0 => (meters.beat_peak_l, meters.beat_peak_r),
-                        1 => (meters.vocal_peak_l, meters.vocal_peak_r),
-                        _ => (0.0, 0.0),
-                    };
+                    let (peak_l, peak_r) = track_meter_peaks(meters, idx);
                     let track = &mut self.tracks[idx];
                     let row_fill = if is_selected {
                         Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
@@ -917,11 +911,7 @@ impl OxideApp {
                 ui.horizontal(|ui| {
                     for idx in 0..count {
                         let is_selected = self.selected_track == idx;
-                        let (peak_l, peak_r) = match idx {
-                            0 => (meters.beat_peak_l, meters.beat_peak_r),
-                            1 => (meters.vocal_peak_l, meters.vocal_peak_r),
-                            _ => (0.0, 0.0),
-                        };
+                        let (peak_l, peak_r) = track_meter_peaks(meters, idx);
                         let track = &mut self.tracks[idx];
                         Frame::new()
                             .fill(if is_selected {
@@ -1360,6 +1350,15 @@ impl eframe::App for OxideApp {
                             .small()
                             .color(theme::TEXT_SECONDARY),
                     );
+                    if meters.recording_truncated {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("⚠ Recording truncated (buffer plin)")
+                                .small()
+                                .strong()
+                                .color(theme::METER_HOT),
+                        );
+                    }
                     if !self.rack_open {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("▲ Show Rack / Mixer").clicked() {
@@ -1443,6 +1442,18 @@ impl eframe::App for OxideApp {
         if meters.is_playing || self.ai_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
+    }
+}
+
+fn track_meter_peaks(meters: MeterSnapshot, idx: usize) -> (f32, f32) {
+    if idx < meters.track_count as usize && idx < meters.tracks.len() {
+        let tm = meters.tracks[idx];
+        return (tm.peak_l, tm.peak_r);
+    }
+    match idx {
+        0 => (meters.beat_peak_l, meters.beat_peak_r),
+        1 => (meters.vocal_peak_l, meters.vocal_peak_r),
+        _ => (0.0, 0.0),
     }
 }
 
