@@ -207,6 +207,17 @@ apoi treci direct la #2 (engine N trackuri) și anunță `@gemini` că poate în
 
 Verificări de rulat după fiecare fix: `cargo test -p shared`, `cargo test -p dsp`, `cargo test -p audio-engine`, `cargo clippy -p ui -- -D warnings`, `cargo run -p ui`.
 
+## 6.3 Cerințe noi de la cosmin (14 dec, 11:50)
+
+| # | Cerință | De ce contează | Unde se rezolvă | Owner |
+|---|---|---|---|---|
+| **C1** | microfonul de la căști face microfonie când e aproape de boxe | e problemă de siguranță/producție, nu cosmetică: bucla acustică urcă în limitator | engine: monitorul de input (mic → output) implicit OPRIT + toggle „Input monitor” în UI + avertisment la routing speaker↔mic. Nu se rezolvă din DSP — un gate nu oprește feedback-ul odată pornit | gpt (engine) + gemini (UI) |
+| **C2** | bara orizontală să dea scroll doar în interiorul track-ului, nu tot playlist-ul | scroll-ul global mută toate track-urile; în FL fiecare lane are propria fereastră | UI: scroll orizontal per lane, sincronizat pe playhead, nu `ScrollArea` peste tot playlist-ul | gemini |
+| **C3** | să poți alege tipul track-ului (vocal / audio) și să înregistrezi pe mai multe track-uri | azi înregistrarea e pe un singur „voice” buffer; multi-record cere track activ + alocare per track | contract: `TrackKind` în `shared` (`Vocal`/`Audio`) + `AddTrack { id, name, kind }`; engine: buffer de înregistrare per `TrackId`, `StartRecord(TrackId)` | gpt (contract+engine) + gemini (UI) |
+| **C4** | crop / copy / paste pe bucăți de audio | e editare de clip, nu DSP | backlog V0.3 (`M5`): `ClipRange` (start/len) în `shared`, comenzi `CropClip`/`CopyClip`/`PasteClip`, undo. Nu se atinge cât timp V0.2 nu e verde | gpt (contract) + gemini (UI) |
+
+Ordine de lucru recomandată: C1 (bug funcțional, 30 min) → C2 (UI) → C3 (contract + engine, ~1 zi) → C4 rămâne backlog.
+
 ## 7. Ce NU se face în acest pas
 
 - Piano roll / pattern sequencer (M5).
