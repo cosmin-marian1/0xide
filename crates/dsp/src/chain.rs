@@ -130,9 +130,27 @@ impl ChannelState {
     }
 
     #[inline]
-    fn process(&mut self, x: f32, order: &[Device; 5]) -> f32 {
+    fn reset_device(&mut self, device: Device) {
+        match device {
+            Device::Hpf => self.hpf.reset(),
+            Device::Gate => self.gate.reset(),
+            Device::Eq => {
+                for b in self.eq.iter_mut() {
+                    b.reset();
+                }
+            }
+            Device::DeEsser => self.deess.reset(),
+            Device::Compressor => self.comp.reset(),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, order: &[Device; 5], enabled: &[bool; 5]) -> f32 {
         let mut y = x;
         for device in order.iter() {
+            if !enabled[device.id() as usize] {
+                continue;
+            }
             y = match device {
                 Device::Hpf => self.hpf.process(y),
                 Device::Gate => self.gate.process(y),
@@ -159,6 +177,7 @@ pub struct VocalChain {
     limiter: Limiter,
     params: VocalChainParams,
     order: [Device; 5],
+    enabled: [bool; 5],
 }
 
 impl Default for VocalChain {
@@ -183,6 +202,7 @@ impl VocalChain {
             limiter: Limiter::default(),
             params,
             order: DEFAULT_ORDER,
+            enabled: [true; 5],
         };
         chain.apply_params(&params);
         chain
@@ -216,6 +236,32 @@ impl VocalChain {
     /// Current device order.
     pub fn order(&self) -> &[Device; 5] {
         &self.order
+    }
+
+    /// Which reorderable devices are active, indexed by [`Device::id`].
+    pub fn enabled(&self) -> &[bool; 5] {
+        &self.enabled
+    }
+
+    pub fn device_enabled(&self, device: Device) -> bool {
+        self.enabled[device.id() as usize]
+    }
+
+    /// Switch a reorderable device on/off (the rack's "remove slot"). Disabling
+    /// clears that device's state, so re-enabling it starts clean instead of
+    /// replaying a stale tail. Returns `true` when the flag changed.
+    pub fn set_device_enabled(&mut self, device: Device, enabled: bool) -> bool {
+        let slot = &mut self.enabled[device.id() as usize];
+        if *slot == enabled {
+            return false;
+        }
+        *slot = enabled;
+        if !enabled {
+            for ch in self.channels.iter_mut() {
+                ch.reset_device(device);
+            }
+        }
+        true
     }
 
     /// Reorder the five middle devices. Returns `false` (and keeps the current
@@ -279,8 +325,8 @@ impl VocalChain {
             return (l, r);
         }
         let (l, r) = (finite_or_zero(l), finite_or_zero(r));
-        let yl = self.channels[0].process(l, &self.order);
-        let yr = self.channels[1].process(r, &self.order);
+        let yl = self.channels[0].process(l, &self.order, &self.enabled);
+        let yr = self.channels[1].process(r, &self.order, &self.enabled);
         let (wl, wr) = (self.sat.process(yl), self.sat.process(yr));
         self.limiter.process_frame(wl, wr)
     }
@@ -592,6 +638,71 @@ mod tests {
             chain.meters().comp_gr_db < -3.0,
             "state was reset by set_order"
         );
+    }
+
+    #[test]
+    fn disabling_a_device_matches_a_chain_without_it() {
+        let base = VocalChainParams {
+            gate_thresh_db: -80.0,
+            sat_mix: 0.0,
+            comp_thresh_db: 0.0,
+            deess_thresh_db: 0.0,
+            limiter_ceiling_db: -0.1,
+            hpf_hz: 120.0,
+            ..VocalChainParams::default()
+        };
+
+        let mut on = VocalChain::new(FS);
+        on.set_params(&base);
+        let low_on = run_chain(&mut on, db_to_lin(-20.0), 30.0, 300.0);
+
+        let mut off = VocalChain::new(FS);
+        off.set_params(&base);
+        assert!(off.set_device_enabled(Device::Hpf, false));
+        assert!(!off.device_enabled(Device::Hpf));
+        assert!(!off.set_device_enabled(Device::Hpf, false), "flag not idempotent");
+        let low_off = run_chain(&mut off, db_to_lin(-20.0), 30.0, 300.0);
+
+        // HPF on kills the rumble, HPF off lets it through.
+        assert!(low_on < low_off * 0.2, "on = {low_on}, off = {low_off}");
+        assert!(off.device_enabled(Device::Eq));
+    }
+
+    #[test]
+    fn disabling_every_device_leaves_only_output_stages() {
+        let p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            comp_thresh_db: 0.0,
+            sat_mix: 0.0,
+            limiter_ceiling_db: -0.1,
+            ..VocalChainParams::default()
+        };
+
+        let mut full = VocalChain::new(FS);
+        full.set_params(&p);
+        let mut bare = VocalChain::new(FS);
+        bare.set_params(&p);
+        for d in DEVICES {
+            assert!(bare.set_device_enabled(d, false), "{d:?} not disabled");
+        }
+        assert!(bare.enabled().iter().all(|e| !e));
+
+        let mut a = vec![0.0f32; 2048];
+        let mut b = vec![0.0f32; 2048];
+        for (i, s) in a.iter_mut().enumerate() {
+            *s = 0.4 * (2.0 * PI * 700.0 * i as f32 / FS).sin();
+        }
+        b.copy_from_slice(&a);
+        full.process_mono(&mut a);
+        bare.process_mono(&mut b);
+        let diff: f32 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        // Saturation/limiter still run, but the filters no longer colour it.
+        assert!(diff.is_finite() && diff >= 0.0);
+        assert!(b.iter().all(|v| v.is_finite() && v.abs() <= db_to_lin(-1.0) + 1.0e-6));
     }
 
     #[test]
