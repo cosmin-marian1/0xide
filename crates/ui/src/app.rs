@@ -49,9 +49,14 @@ impl EngineBridge for MockEngineBridge {
             EngineCommand::LoadBeat(_)
             | EngineCommand::UpdateVocalParams(_)
             | EngineCommand::ExportWav(_)
-            | EngineCommand::AddTrack(_)
+            | EngineCommand::AddTrack { .. }
+            | EngineCommand::RemoveTrack(_)
             | EngineCommand::LoadClip(_, _)
-            | EngineCommand::SetTrackEnabled(_, _) => {}
+            | EngineCommand::SetTrackEnabled(_, _)
+            | EngineCommand::SetTrackGainDb(_, _)
+            | EngineCommand::SetTrackMute(_, _)
+            | EngineCommand::SetTrackSolo(_, _)
+            | EngineCommand::SetTrackParams(_, _) => {}
         }
         Ok(())
     }
@@ -72,6 +77,7 @@ impl EngineBridge for MockEngineBridge {
             playhead_sec: self.playhead_sec,
             is_playing: self.is_playing,
             is_recording: self.is_recording,
+            ..MeterSnapshot::default()
         }
     }
 
@@ -259,14 +265,34 @@ impl OxideApp {
     }
 
     fn push_vocal_params(&mut self) {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
         let mut p = self.current_params();
         AiMixer::sanitize_params(&mut p);
         *self.current_params_mut() = p;
-        self.send_engine(EngineCommand::UpdateVocalParams(p), None);
+        self.send_engine(EngineCommand::SetTrackParams(TrackId(idx as u32), p), None);
+        if idx == 1 {
+            self.send_engine(EngineCommand::UpdateVocalParams(p), None);
+        }
     }
 
     fn sync_track_gains(&mut self) {
         let any_solo = self.tracks.iter().any(|t| t.solo);
+        let cmds: Vec<EngineCommand> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(idx, t)| {
+                let tid = TrackId(idx as u32);
+                [
+                    EngineCommand::SetTrackGainDb(tid, t.gain_db),
+                    EngineCommand::SetTrackMute(tid, t.muted),
+                    EngineCommand::SetTrackSolo(tid, t.solo),
+                ]
+            })
+            .collect();
+        for cmd in cmds {
+            self.send_engine(cmd, None);
+        }
         if let Some(beat) = self.tracks.first() {
             let db = effective_track_db(beat, any_solo);
             self.send_engine(EngineCommand::SetBeatGainDb(db), None);
@@ -690,10 +716,13 @@ impl OxideApp {
         if ui.button("+ Add Track").clicked() {
             let track_idx = self.tracks.len();
             let next_id = track_idx + 1;
-            self.tracks
-                .push(TrackView::new(next_id, format!("Track {next_id}")));
+            let name = format!("Track {next_id}");
+            self.tracks.push(TrackView::new(next_id, name.clone()));
             self.send_engine(
-                EngineCommand::AddTrack(TrackId(track_idx as u32)),
+                EngineCommand::AddTrack {
+                    id: TrackId(track_idx as u32),
+                    name,
+                },
                 Some(format!("Track {next_id} adăugat")),
             );
         }
