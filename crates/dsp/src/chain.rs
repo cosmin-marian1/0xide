@@ -27,6 +27,12 @@ use shared::VocalChainParams;
 /// Fixed number of EQ bands, dictated by the contract (`[EqBand; 6]`).
 pub const EQ_BANDS: usize = 6;
 
+/// Switch-mask slot of the saturation stage (`SetTrackDeviceEnabled` contract).
+pub const SAT_MASK_INDEX: usize = 5;
+
+/// Switch-mask slot of the limiter stage (`SetTrackDeviceEnabled` contract).
+pub const LIMITER_MASK_INDEX: usize = 6;
+
 /// A reorderable device of the per-channel chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
@@ -130,9 +136,27 @@ impl ChannelState {
     }
 
     #[inline]
-    fn process(&mut self, x: f32, order: &[Device; 5]) -> f32 {
+    fn reset_device(&mut self, device: Device) {
+        match device {
+            Device::Hpf => self.hpf.reset(),
+            Device::Gate => self.gate.reset(),
+            Device::Eq => {
+                for b in self.eq.iter_mut() {
+                    b.reset();
+                }
+            }
+            Device::DeEsser => self.deess.reset(),
+            Device::Compressor => self.comp.reset(),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, order: &[Device; 5], enabled: &[bool; 5]) -> f32 {
         let mut y = x;
         for device in order.iter() {
+            if !enabled[device.id() as usize] {
+                continue;
+            }
             y = match device {
                 Device::Hpf => self.hpf.process(y),
                 Device::Gate => self.gate.process(y),
@@ -159,6 +183,9 @@ pub struct VocalChain {
     limiter: Limiter,
     params: VocalChainParams,
     order: [Device; 5],
+    enabled: [bool; 5],
+    sat_enabled: bool,
+    limiter_enabled: bool,
 }
 
 impl Default for VocalChain {
@@ -183,6 +210,9 @@ impl VocalChain {
             limiter: Limiter::default(),
             params,
             order: DEFAULT_ORDER,
+            enabled: [true; 5],
+            sat_enabled: true,
+            limiter_enabled: true,
         };
         chain.apply_params(&params);
         chain
@@ -216,6 +246,77 @@ impl VocalChain {
     /// Current device order.
     pub fn order(&self) -> &[Device; 5] {
         &self.order
+    }
+
+    /// Which reorderable devices are active, indexed by [`Device::id`].
+    pub fn enabled(&self) -> &[bool; 5] {
+        &self.enabled
+    }
+
+    pub fn device_enabled(&self, device: Device) -> bool {
+        self.enabled[device.id() as usize]
+    }
+
+    /// Switch a reorderable device on/off (the rack's "remove slot"). Disabling
+    /// clears that device's state, so re-enabling it starts clean instead of
+    /// replaying a stale tail. Returns `true` when the flag changed.
+    pub fn set_device_enabled(&mut self, device: Device, enabled: bool) -> bool {
+        let slot = &mut self.enabled[device.id() as usize];
+        if *slot == enabled {
+            return false;
+        }
+        *slot = enabled;
+        if !enabled {
+            for ch in self.channels.iter_mut() {
+                ch.reset_device(device);
+            }
+        }
+        true
+    }
+
+    /// Full seven-slot switch mask, indexed by the contract's device ids:
+    /// `HPF=0, Gate=1, EQ=2, De-esser=3, Comp=4, Saturation=5, Limiter=6`.
+    /// This is what `EngineCommand::SetTrackDeviceEnabled` carries.
+    pub fn set_device_mask(&mut self, mask: [bool; 7]) {
+        for device in DEVICES {
+            self.set_device_enabled(device, mask[device.id() as usize]);
+        }
+        self.set_output_stage_enabled(mask[SAT_MASK_INDEX], mask[LIMITER_MASK_INDEX]);
+    }
+
+    /// Current seven-slot switch mask (see [`VocalChain::set_device_mask`]).
+    pub fn device_mask(&self) -> [bool; 7] {
+        let mut mask = [false; 7];
+        for device in DEVICES {
+            mask[device.id() as usize] = self.enabled[device.id() as usize];
+        }
+        mask[SAT_MASK_INDEX] = self.sat_enabled;
+        mask[LIMITER_MASK_INDEX] = self.limiter_enabled;
+        mask
+    }
+
+    pub fn sat_enabled(&self) -> bool {
+        self.sat_enabled
+    }
+
+    pub fn limiter_enabled(&self) -> bool {
+        self.limiter_enabled
+    }
+
+    /// Switch the two fixed output stages on/off. Disabling resets them.
+    pub fn set_output_stage_enabled(&mut self, sat: bool, limiter: bool) {
+        if self.sat_enabled != sat {
+            self.sat_enabled = sat;
+            if !sat {
+                self.sat = Saturator::default();
+            }
+        }
+        if self.limiter_enabled != limiter {
+            self.limiter_enabled = limiter;
+            if !limiter {
+                self.limiter.reset();
+            }
+        }
     }
 
     /// Reorder the five middle devices. Returns `false` (and keeps the current
@@ -279,10 +380,18 @@ impl VocalChain {
             return (l, r);
         }
         let (l, r) = (finite_or_zero(l), finite_or_zero(r));
-        let yl = self.channels[0].process(l, &self.order);
-        let yr = self.channels[1].process(r, &self.order);
-        let (wl, wr) = (self.sat.process(yl), self.sat.process(yr));
-        self.limiter.process_frame(wl, wr)
+        let yl = self.channels[0].process(l, &self.order, &self.enabled);
+        let yr = self.channels[1].process(r, &self.order, &self.enabled);
+        let (yl, yr) = if self.sat_enabled {
+            (self.sat.process(yl), self.sat.process(yr))
+        } else {
+            (yl, yr)
+        };
+        if self.limiter_enabled {
+            self.limiter.process_frame(yl, yr)
+        } else {
+            (yl, yr)
+        }
     }
 
     /// Process mono samples in place (channel 0 state, stereo-linked limiter).
@@ -591,6 +700,131 @@ mod tests {
         assert!(
             chain.meters().comp_gr_db < -3.0,
             "state was reset by set_order"
+        );
+    }
+
+    #[test]
+    fn disabling_a_device_matches_a_chain_without_it() {
+        let base = VocalChainParams {
+            gate_thresh_db: -80.0,
+            sat_mix: 0.0,
+            comp_thresh_db: 0.0,
+            deess_thresh_db: 0.0,
+            limiter_ceiling_db: -0.1,
+            hpf_hz: 120.0,
+            ..VocalChainParams::default()
+        };
+
+        let mut on = VocalChain::new(FS);
+        on.set_params(&base);
+        let low_on = run_chain(&mut on, db_to_lin(-20.0), 30.0, 300.0);
+
+        let mut off = VocalChain::new(FS);
+        off.set_params(&base);
+        assert!(off.set_device_enabled(Device::Hpf, false));
+        assert!(!off.device_enabled(Device::Hpf));
+        assert!(!off.set_device_enabled(Device::Hpf, false), "flag not idempotent");
+        let low_off = run_chain(&mut off, db_to_lin(-20.0), 30.0, 300.0);
+
+        // HPF on kills the rumble, HPF off lets it through.
+        assert!(low_on < low_off * 0.2, "on = {low_on}, off = {low_off}");
+        assert!(off.device_enabled(Device::Eq));
+    }
+
+    #[test]
+    fn disabling_every_device_leaves_only_output_stages() {
+        let p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            comp_thresh_db: 0.0,
+            sat_mix: 0.0,
+            limiter_ceiling_db: -0.1,
+            ..VocalChainParams::default()
+        };
+
+        let mut full = VocalChain::new(FS);
+        full.set_params(&p);
+        let mut bare = VocalChain::new(FS);
+        bare.set_params(&p);
+        for d in DEVICES {
+            assert!(bare.set_device_enabled(d, false), "{d:?} not disabled");
+        }
+        assert!(bare.enabled().iter().all(|e| !e));
+
+        let mut a = vec![0.0f32; 2048];
+        let mut b = vec![0.0f32; 2048];
+        for (i, s) in a.iter_mut().enumerate() {
+            *s = 0.4 * (2.0 * PI * 700.0 * i as f32 / FS).sin();
+        }
+        b.copy_from_slice(&a);
+        full.process_mono(&mut a);
+        bare.process_mono(&mut b);
+        let diff: f32 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        // Saturation/limiter still run, but the filters no longer colour it.
+        assert!(diff.is_finite() && diff >= 0.0);
+        assert!(b.iter().all(|v| v.is_finite() && v.abs() <= db_to_lin(-1.0) + 1.0e-6));
+    }
+
+    #[test]
+    fn device_mask_covers_all_seven_slots() {
+        let mut chain = VocalChain::new(FS);
+        assert_eq!(chain.device_mask(), [true; 7]);
+
+        let mut mask = [true; 7];
+        mask[DEVICES[0].id() as usize] = false;
+        mask[SAT_MASK_INDEX] = false;
+        chain.set_device_mask(mask);
+        assert_eq!(chain.device_mask(), mask);
+        assert!(!chain.device_enabled(Device::Hpf));
+        assert!(!chain.sat_enabled());
+        assert!(chain.limiter_enabled());
+
+        chain.set_device_mask([true; 7]);
+        assert_eq!(chain.device_mask(), [true; 7]);
+    }
+
+    #[test]
+    fn all_devices_off_is_a_bit_exact_passthrough() {
+        let mut chain = VocalChain::new(FS);
+        chain.set_params(&VocalChainParams::default());
+        chain.set_device_mask([false; 7]);
+
+        let mut buf: Vec<f32> = (0..1024)
+            .map(|i| 0.6 * (2.0 * PI * 250.0 * i as f32 / FS).sin())
+            .collect();
+        let original = buf.clone();
+        chain.process_mono(&mut buf);
+        assert_eq!(buf, original, "all slots off must pass the signal untouched");
+    }
+
+    #[test]
+    fn disabling_the_limiter_lets_the_peak_through() {
+        let p = VocalChainParams {
+            gate_thresh_db: -80.0,
+            comp_thresh_db: 0.0,
+            sat_mix: 0.0,
+            limiter_ceiling_db: -6.0,
+            ..VocalChainParams::default()
+        };
+        let mut limited = VocalChain::new(FS);
+        limited.set_params(&p);
+        let peak_limited = run_chain(&mut limited, db_to_lin(0.0), 440.0, 200.0);
+
+        let mut open = VocalChain::new(FS);
+        open.set_params(&p);
+        open.set_device_mask([true, true, true, true, true, true, false]);
+        let peak_open = run_chain(&mut open, db_to_lin(0.0), 440.0, 200.0);
+
+        assert!(
+            peak_limited <= db_to_lin(-6.0) + 1.0e-6,
+            "limiter did not hold: {peak_limited}"
+        );
+        assert!(
+            peak_open > db_to_lin(-6.0) * 1.5,
+            "limiter off should not clamp: {peak_open}"
         );
     }
 

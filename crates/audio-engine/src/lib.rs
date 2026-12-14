@@ -28,7 +28,6 @@ pub struct Engine {
     voice: Vec<f32>,
     recording_truncated: bool,
     capture_pending: bool,
-    chain_order: [Device; 5],
     active: Option<Active>,
 }
 
@@ -86,7 +85,6 @@ impl Engine {
             voice: Vec::new(),
             recording_truncated: false,
             capture_pending: false,
-            chain_order: DEFAULT_ORDER,
             active: None,
         }
     }
@@ -118,6 +116,16 @@ impl Engine {
             }
             EngineCommand::SetTrackParams(id, params) => {
                 self.change_settings(id, |settings| settings.params = params.clamped())
+            }
+            EngineCommand::SetTrackOrder(id, ids) => {
+                let mut order = DEFAULT_ORDER;
+                for (device, id) in order.iter_mut().zip(ids) {
+                    *device = Device::from_id(id).ok_or("Unknown rack device")?;
+                }
+                self.set_track_chain_order(id, order)
+            }
+            EngineCommand::SetTrackDeviceEnabled(id, enabled) => {
+                self.change_settings(id, |settings| settings.device_enabled = enabled)
             }
             EngineCommand::Play => {
                 self.start()?;
@@ -208,12 +216,14 @@ impl Engine {
 
     /// Update the effect order for both playback and offline export.
     pub fn set_chain_order(&mut self, order: [Device; 5]) -> Result<()> {
+        self.set_track_chain_order(TrackId(1), order)
+    }
+
+    fn set_track_chain_order(&mut self, id: TrackId, order: [Device; 5]) -> Result<()> {
         if !is_valid_order(&order) {
-            return Err("Invalid vocal effect order".into());
+            return Err("Invalid track effect order".into());
         }
-        self.update(Control::ChainOrder(order))?;
-        self.chain_order = order;
-        Ok(())
+        self.change_settings(id, |settings| settings.order = order)
     }
 
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
@@ -280,10 +290,7 @@ impl Engine {
         }
         if let Some(active) = &self.active {
             let track = self.tracks[slot].as_ref().unwrap();
-            let mut renderer = track.renderer(Some(&clip), active.sample_rate);
-            if slot == 1 {
-                renderer.chain.set_order(&self.chain_order);
-            }
+            let renderer = track.renderer(Some(&clip), active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
         self.tracks[slot].as_mut().unwrap().clip = Some(clip);
@@ -297,11 +304,7 @@ impl Engine {
         let mut mixer = Mixer::empty();
         for (slot, track) in self.tracks.iter().enumerate() {
             if let Some(track) = track {
-                let mut renderer = track.renderer(track.clip.as_ref(), sample_rate);
-                if slot == 1 {
-                    renderer.chain.set_order(&self.chain_order);
-                }
-                mixer.tracks[slot] = Some(renderer);
+                mixer.tracks[slot] = Some(track.renderer(track.clip.as_ref(), sample_rate));
             }
         }
         mixer
@@ -608,6 +611,21 @@ mod tests {
             engine.send_command(EngineCommand::SetTrackMute(TrackId(3), true))?;
             engine.send_command(EngineCommand::SetTrackEnabled(TrackId(4), false))?;
             engine.send_command(EngineCommand::SetTrackSolo(TrackId(5), true))?;
+            assert!(engine
+                .send_command(EngineCommand::SetTrackOrder(TrackId(5), [0; 5]))
+                .is_err());
+            assert!(engine
+                .send_command(EngineCommand::SetTrackOrder(TrackId(5), [0, 1, 2, 3, 7]))
+                .is_err());
+            engine.send_command(EngineCommand::SetTrackOrder(TrackId(5), [1, 0, 2, 3, 4]))?;
+            engine.send_command(EngineCommand::SetTrackDeviceEnabled(TrackId(5), [false; 7]))?;
+            let mixer = engine.mixer(44_100);
+            let chain = &mixer.tracks[engine.slot(TrackId(5))?]
+                .as_ref()
+                .unwrap()
+                .chain;
+            assert_eq!(chain.order().map(Device::id), [1, 0, 2, 3, 4]);
+            assert_eq!(chain.device_mask(), [false; 7]);
             engine.send_command(EngineCommand::SetTrackGainDb(TrackId(5), -12.0412))?;
             engine.send_command(EngineCommand::ExportWav(output.clone()))?;
             let result = Beat::read(&output)?;
