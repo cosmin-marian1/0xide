@@ -16,15 +16,19 @@ mod biquad;
 mod chain;
 mod comp;
 mod deess;
+mod delay;
 mod envelope;
 mod gate;
 mod limiter;
 pub mod presets;
+mod reverb;
 mod sat;
 
 pub use analyzer::Analyzer;
 pub use biquad::Biquad;
 pub use chain::{is_valid_order, ChainMeters, Device, VocalChain, DEFAULT_ORDER, DEVICES};
+pub use delay::Delay;
+pub use reverb::Reverb;
 pub use presets::{neutral, vocal};
 pub use shared::{EqBand, VocalChainParams};
 
