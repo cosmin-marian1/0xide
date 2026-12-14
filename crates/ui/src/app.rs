@@ -239,6 +239,8 @@ pub struct OxideApp {
     status_line: String,
     smoothed_meters: MeterSnapshot,
     tap_times: Vec<Instant>,
+    renaming_track: Option<usize>,
+    rename_buf: String,
 }
 
 impl OxideApp {
@@ -272,6 +274,8 @@ impl OxideApp {
             status_line: "Pregătit — Space: Play/Stop · R: Rec · M/S/B: Mute/Solo/Bypass".to_owned(),
             smoothed_meters: MeterSnapshot::default(),
             tap_times: Vec::new(),
+            renaming_track: None,
+            rename_buf: String::new(),
         };
         app.push_vocal_params();
         app
@@ -877,24 +881,54 @@ impl OxideApp {
                                                 |ui| {
                                                     ui.set_min_width(92.0);
                                                     ui.set_max_width(92.0);
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                RichText::new(&track.name)
-                                                                    .strong()
-                                                                    .color(if track.enabled {
-                                                                        theme::TEXT_PRIMARY
-                                                                    } else {
-                                                                        theme::TEXT_SECONDARY
-                                                                    }),
+                                                    if self.renaming_track == Some(idx) {
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.rename_buf,
                                                             )
-                                                            .selected(is_selected)
-                                                            .frame(is_selected)
-                                                            .truncate(),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.selected_track = idx;
+                                                            .desired_width(88.0),
+                                                        );
+                                                        let commit = resp.lost_focus()
+                                                            || ui.input(|i| {
+                                                                i.key_pressed(egui::Key::Enter)
+                                                            });
+                                                        let cancel = ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Escape)
+                                                        });
+                                                        if cancel {
+                                                            self.renaming_track = None;
+                                                        } else if commit {
+                                                            let trimmed = self.rename_buf.trim();
+                                                            if !trimmed.is_empty() {
+                                                                track.name = trimmed.to_owned();
+                                                            }
+                                                            self.renaming_track = None;
+                                                        }
+                                                    } else {
+                                                        let name_resp = ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(&track.name)
+                                                                        .strong()
+                                                                        .color(if track.enabled {
+                                                                            theme::TEXT_PRIMARY
+                                                                        } else {
+                                                                            theme::TEXT_SECONDARY
+                                                                        }),
+                                                                )
+                                                                .selected(is_selected)
+                                                                .frame(is_selected)
+                                                                .truncate(),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Click: selectează · Dublu-click: redenumește",
+                                                            );
+                                                        if name_resp.double_clicked() {
+                                                            self.renaming_track = Some(idx);
+                                                            self.rename_buf = track.name.clone();
+                                                        } else if name_resp.clicked() {
+                                                            self.selected_track = idx;
+                                                        }
                                                     }
                                                 },
                                             );
@@ -1952,6 +1986,29 @@ fn render_eq_curve(
     );
 
     let mid_y = rect.center().y;
+    // Subtle dB gridlines (-12, -6, +6, +12 dB)
+    for db in [-12.0_f32, -6.0, 6.0, 12.0] {
+        let gy = gain_to_y(db, rect);
+        painter.line_segment(
+            [Pos2::new(rect.left(), gy), Pos2::new(rect.right(), gy)],
+            Stroke::new(0.5_f32, theme::BORDER_SUBTLE.gamma_multiply(0.45)),
+        );
+    }
+    // Subtle frequency gridlines (100Hz, 1kHz, 10kHz)
+    for (hz, label) in [(100.0_f32, "100"), (1_000.0, "1k"), (10_000.0, "10k")] {
+        let gx = freq_to_x(hz, rect);
+        painter.line_segment(
+            [Pos2::new(gx, rect.top()), Pos2::new(gx, rect.bottom())],
+            Stroke::new(0.5_f32, theme::BORDER_SUBTLE.gamma_multiply(0.45)),
+        );
+        painter.text(
+            Pos2::new(gx + 3.0, rect.bottom() - 3.0),
+            egui::Align2::LEFT_BOTTOM,
+            label,
+            egui::FontId::monospace(9.0),
+            theme::TEXT_SECONDARY.gamma_multiply(0.6),
+        );
+    }
     painter.line_segment(
         [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
         Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
@@ -1984,7 +2041,33 @@ fn render_eq_curve(
         let y = gain_to_y(gain_db.clamp(-18.0, 18.0), rect);
         points.push(Pos2::new(x, y));
     }
+    // Translucent lilac area fill under curve relative to 0 dB
+    let mut fill_pts = Vec::with_capacity(points.len() + 2);
+    fill_pts.push(Pos2::new(rect.left(), mid_y));
+    fill_pts.extend_from_slice(&points);
+    fill_pts.push(Pos2::new(rect.right(), mid_y));
+    painter.add(Shape::convex_polygon(
+        fill_pts,
+        theme::ACCENT_LILAC.gamma_multiply(0.10),
+        Stroke::NONE,
+    ));
     painter.add(Shape::line(points, Stroke::new(2.0_f32, theme::ACCENT_LILAC)));
+
+    // Selected band numeric readout badge in top-right corner
+    if let Some(sb) = params.eq_bands.get(*selected_band) {
+        let hz_str = if sb.freq_hz >= 1000.0 {
+            format!("{:.2} kHz", sb.freq_hz / 1000.0)
+        } else {
+            format!("{:.0} Hz", sb.freq_hz)
+        };
+        painter.text(
+            Pos2::new(rect.right() - 6.0, rect.top() + 5.0),
+            egui::Align2::RIGHT_TOP,
+            format!("B{} · {hz_str} · {:+.1} dB · Q {:.1}", *selected_band + 1, sb.gain_db, sb.q),
+            egui::FontId::monospace(10.0),
+            theme::TEXT_SECONDARY,
+        );
+    }
 
     if let Some(pointer) = response.interact_pointer_pos() {
         if response.clicked() || response.drag_started() {
