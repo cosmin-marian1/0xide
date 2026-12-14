@@ -10,6 +10,8 @@
 //! * one numeric unit test per effect.
 
 mod analyzer;
+#[cfg(test)]
+mod alloc_probe;
 mod biquad;
 mod chain;
 mod comp;

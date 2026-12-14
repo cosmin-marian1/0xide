@@ -595,6 +595,44 @@ mod tests {
     }
 
     #[test]
+    fn process_block_4096_does_not_allocate() {
+        let mut chain = VocalChain::new(FS);
+        // Every device engaged, so no stage is skipped by a bypass branch.
+        let mut p = VocalChainParams {
+            gate_thresh_db: -45.0,
+            deess_thresh_db: -30.0,
+            comp_thresh_db: -24.0,
+            comp_ratio: 4.0,
+            sat_drive: 0.4,
+            sat_mix: 0.5,
+            limiter_ceiling_db: -1.0,
+            ..VocalChainParams::default()
+        };
+        p.hpf_hz = 90.0;
+        p.eq_bands[2] = EqBand {
+            freq_hz: 2_500.0,
+            gain_db: 3.0,
+            q: 1.0,
+            enabled: true,
+        };
+        chain.set_params(&p);
+
+        let mut left: Vec<f32> = (0..4096)
+            .map(|i| 0.3 * (2.0 * PI * 330.0 * i as f32 / FS).sin())
+            .collect();
+        let mut right: Vec<f32> = left.clone();
+
+        // Warm-up block: touches every lazily-initialised field first.
+        chain.process_stereo(&mut left, &mut right);
+
+        crate::alloc_probe::arm();
+        chain.process_stereo(&mut left, &mut right);
+        let allocs = crate::alloc_probe::disarm();
+        assert_eq!(allocs, 0, "process_stereo allocated on the audio path");
+        assert!(left.iter().chain(right.iter()).all(|v| v.is_finite()));
+    }
+
+    #[test]
     fn bad_sample_rate_falls_back() {
         for fs in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let chain = VocalChain::new(fs);
