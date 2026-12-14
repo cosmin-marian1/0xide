@@ -58,7 +58,7 @@ pub struct AudioAnalysisReport {
 - V0.2: `TrackId(pub u32)` este un ID stabil, serializat ca număr JSON. ID-urile 0 și 1 identifică Beat și Vocal. ID-ul unui track rămâne același când alt track este șters.
 - `AddTrack { id: TrackId, name: String }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
 - `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` semnalează o captură întreruptă de o limită de buffer. Câmpurile V0.1 rămân disponibile.
-- Waveform-ul live va fi publicat printr-un buffer separat în taskul #3.
+- `Engine::live_waveform()` citește `Option<WaveformPeaks>` dintr-un triple buffer separat. `peaks[..len]` conține maxime absolute pentru captură, până la 2048 de valori. `frames_per_peak`, `frame_count` și `sample_rate` poziționează forma de undă pe axa timpului. `done` marchează finalul capturii, inclusiv trunchierea.
 
 ## 4. Contract AI Engineer (`ai-mixer` ↔ UI)
 

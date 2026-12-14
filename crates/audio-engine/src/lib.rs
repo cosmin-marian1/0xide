@@ -10,9 +10,11 @@ use std::sync::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use dsp::{is_valid_order, Device, DEFAULT_ORDER};
-use graph::{Capture, Control, Graph, Mixer, RenderTrack, Settings};
+use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings};
 use rtrb::{Consumer, Producer, RingBuffer};
-use shared::{EngineCommand, MeterSnapshot, TrackId, TrackMeter, VocalChainParams, MAX_TRACKS};
+use shared::{
+    EngineCommand, MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
+};
 use wav::Beat;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -61,6 +63,7 @@ struct Active {
     retired: Consumer<Box<RenderTrack>>,
     recorded: Consumer<Capture>,
     meters: triple_buffer::Output<MeterSnapshot>,
+    waveform: triple_buffer::Output<Option<WaveformPeaks>>,
     failed: Arc<AtomicBool>,
     sample_rate: u32,
 }
@@ -227,6 +230,12 @@ impl Engine {
             snapshot.track_count += 1;
         }
         snapshot
+    }
+
+    pub fn live_waveform(&mut self) -> Option<WaveformPeaks> {
+        self.active
+            .as_mut()
+            .and_then(|active| *active.waveform.read())
     }
 
     /// Whether the current take stopped after reaching capture capacity.
@@ -399,6 +408,7 @@ impl Engine {
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
         let (recorded, take) = RingBuffer::new(capacity + 64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
+        let (waveform, peaks) = triple_buffer::triple_buffer(&None);
         let mut voice = vec![0.0; capacity];
         voice[..self.voice.len()].copy_from_slice(&self.voice);
         let graph = Graph {
@@ -409,6 +419,7 @@ impl Engine {
             input,
             recorded,
             meters,
+            waveform: LiveWaveform::new(waveform, sample_rate),
             sample_rate,
             cursor: 0,
             voice_len: self.voice.len(),
@@ -433,6 +444,7 @@ impl Engine {
             retired: reclaim,
             recorded: take,
             meters: snapshot,
+            waveform: peaks,
             failed,
             sample_rate,
         })

@@ -56,3 +56,16 @@ pub struct MeterSnapshot {
     #[serde(default)]
     pub recording_truncated: bool,
 }
+
+pub const MAX_WAVEFORM_PEAKS: usize = 2048;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveformPeaks {
+    pub track: TrackId,
+    pub peaks: [f32; MAX_WAVEFORM_PEAKS],
+    pub len: usize,
+    pub frames_per_peak: u32,
+    pub frame_count: u32,
+    pub sample_rate: u32,
+    pub done: bool,
+}

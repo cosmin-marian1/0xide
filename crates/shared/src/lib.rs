@@ -5,7 +5,9 @@ pub mod params;
 
 pub use ai::{AiEngineerRequest, AiEngineerResponse, Provider};
 pub use analysis::AudioAnalysisReport;
-pub use engine::{EngineCommand, MeterSnapshot, TrackId, TrackMeter, MAX_TRACKS};
+pub use engine::{
+    EngineCommand, MeterSnapshot, TrackId, TrackMeter, WaveformPeaks, MAX_TRACKS, MAX_WAVEFORM_PEAKS,
+};
 pub use params::{EqBand, VocalChainParams};
 
 #[cfg(test)]

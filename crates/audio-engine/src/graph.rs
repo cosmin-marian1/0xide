@@ -1,6 +1,9 @@
 use dsp::{Device, VocalChain, DEFAULT_ORDER};
 use rtrb::{Consumer, Producer};
-use shared::{MeterSnapshot, TrackId, TrackMeter, VocalChainParams, MAX_TRACKS};
+use shared::{
+    MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
+    MAX_WAVEFORM_PEAKS,
+};
 
 use crate::{empty_snapshot, Frame};
 
@@ -134,6 +137,76 @@ impl Mixer {
     }
 }
 
+pub(crate) struct LiveWaveform {
+    output: triple_buffer::Input<Option<WaveformPeaks>>,
+    take: Option<WaveformPeaks>,
+    changed: bool,
+    sample_rate: u32,
+}
+
+impl LiveWaveform {
+    pub(crate) fn new(
+        output: triple_buffer::Input<Option<WaveformPeaks>>,
+        sample_rate: u32,
+    ) -> Self {
+        Self {
+            output,
+            take: None,
+            changed: false,
+            sample_rate,
+        }
+    }
+
+    fn start(&mut self) {
+        self.take = Some(WaveformPeaks {
+            track: TrackId(1),
+            peaks: [0.0; MAX_WAVEFORM_PEAKS],
+            len: 0,
+            frames_per_peak: 256,
+            frame_count: 0,
+            sample_rate: self.sample_rate,
+            done: false,
+        });
+        self.changed = true;
+    }
+
+    fn add(&mut self, sample: f32) {
+        let take = self.take.as_mut().unwrap();
+        let mut bin = (take.frame_count / take.frames_per_peak) as usize;
+        if bin == MAX_WAVEFORM_PEAKS {
+            for index in 0..MAX_WAVEFORM_PEAKS / 2 {
+                take.peaks[index] = take.peaks[index * 2].max(take.peaks[index * 2 + 1]);
+            }
+            take.peaks[MAX_WAVEFORM_PEAKS / 2..].fill(0.0);
+            take.frames_per_peak *= 2;
+            bin /= 2;
+        }
+        take.peaks[bin] = take.peaks[bin].max(sample.abs());
+        take.len = bin + 1;
+        take.frame_count += 1;
+        self.changed = true;
+    }
+
+    fn finish(&mut self) {
+        if let Some(take) = &mut self.take {
+            take.done = true;
+            self.changed = true;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.take = None;
+        self.changed = true;
+    }
+
+    fn publish(&mut self) {
+        if self.changed {
+            self.output.write(self.take);
+            self.changed = false;
+        }
+    }
+}
+
 pub(crate) struct Graph {
     pub(crate) tracks: Mixer,
     pub(crate) voice: Vec<f32>,
@@ -142,6 +215,7 @@ pub(crate) struct Graph {
     pub(crate) input: Consumer<f32>,
     pub(crate) recorded: Producer<Capture>,
     pub(crate) meters: triple_buffer::Input<MeterSnapshot>,
+    pub(crate) waveform: LiveWaveform,
     pub(crate) sample_rate: u32,
     pub(crate) cursor: usize,
     pub(crate) voice_len: usize,
@@ -156,6 +230,7 @@ impl Graph {
         if self.recording {
             let _ = self.recorded.push(Capture::Stop);
             self.recording = false;
+            self.waveform.finish();
         }
     }
 
@@ -186,6 +261,7 @@ impl Graph {
                     }
                     let _ = self.recorded.push(Capture::Start);
                     self.recording = true;
+                    self.waveform.start();
                     self.recording_truncated = false;
                     self.playing = true;
                     self.cursor = 0;
@@ -200,6 +276,7 @@ impl Graph {
                     }
                     if slot == 1 {
                         self.use_take = false;
+                        self.waveform.clear();
                     }
                 }
                 Control::Settings(slot, settings) => {
@@ -236,11 +313,13 @@ impl Graph {
                     if self.cursor < self.voice.len() && self.recorded.slots() > 1 {
                         let _ = self.recorded.push(Capture::Sample(input));
                         self.voice[self.cursor] = input;
+                        self.waveform.add(input);
                         self.voice_len = self.cursor + 1;
                     } else {
                         let _ = self.recorded.push(Capture::Truncated);
                         self.recording = false;
                         self.recording_truncated = true;
+                        self.waveform.finish();
                     }
                 }
                 let take = self.use_take.then(|| {
@@ -296,6 +375,7 @@ impl Graph {
         snapshot.is_recording = self.recording;
         snapshot.recording_truncated = self.recording_truncated;
         self.meters.write(snapshot);
+        self.waveform.publish();
     }
 }
 
@@ -310,6 +390,7 @@ mod tests {
         let (mut microphone, input) = RingBuffer::new(4);
         let (recorded, mut take) = RingBuffer::new(8);
         let (meters, mut snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
+        let (waveform, mut peaks) = triple_buffer::triple_buffer(&None);
         let (retired, _reclaimed) = RingBuffer::new(8);
         let mut tracks = Mixer::empty();
         tracks.tracks[0] = Some(Box::new(RenderTrack::new(
@@ -332,6 +413,7 @@ mod tests {
             input,
             recorded,
             meters,
+            waveform: LiveWaveform::new(waveform, 48_000),
             sample_rate: 48_000,
             recording_truncated: false,
             use_take: true,
@@ -344,6 +426,7 @@ mod tests {
         assert!(commands.push(Control::StartRecord).is_ok());
         graph.render(&mut output, 2);
         assert!(snapshot.read().is_recording);
+        assert_eq!(peaks.read().unwrap().frame_count, 1);
         assert!(matches!(take.pop().unwrap(), Capture::Start));
         assert!(matches!(take.pop().unwrap(), Capture::Sample(0.0)));
 
@@ -351,6 +434,7 @@ mod tests {
         graph.render(&mut output, 2);
         assert!(matches!(take.pop().unwrap(), Capture::Sample(0.25)));
         assert_eq!(output, [0.5, 0.25]);
+        assert_eq!(peaks.read().unwrap().peaks[0], 0.25);
 
         assert!(commands.push(Control::Stop).is_ok());
         assert!(commands.push(Control::Play).is_ok());
@@ -378,5 +462,29 @@ mod tests {
             assert!(matches!(take.pop().unwrap(), Capture::Sample(_)));
         }
         assert!(matches!(take.pop().unwrap(), Capture::Truncated));
+        assert!(peaks.read().unwrap().done);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_waveform_compacts_across_the_full_take() {
+    let (writer, mut reader) = triple_buffer::triple_buffer(&None);
+    let mut waveform = LiveWaveform::new(writer, 48_000);
+    waveform.start();
+    for index in 0..=MAX_WAVEFORM_PEAKS * 256 {
+        let sample = match index {
+            256 => -0.75,
+            n if n == MAX_WAVEFORM_PEAKS * 256 => 0.5,
+            _ => 0.0,
+        };
+        waveform.add(sample);
+    }
+    waveform.publish();
+    let take = reader.read().unwrap();
+    assert_eq!(take.frames_per_peak, 512);
+    assert_eq!(take.len, MAX_WAVEFORM_PEAKS / 2 + 1);
+    assert_eq!(take.peaks[0], 0.75);
+    assert_eq!(take.peaks[take.len - 1], 0.5);
+    assert!(!take.done);
 }
