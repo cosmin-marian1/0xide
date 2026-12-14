@@ -24,6 +24,7 @@ pub enum AuxBus {
 pub enum EngineCommand {
     Play,
     Stop,
+    Seek(f32),
     StartRecord,
     StartTrackRecord(TrackId),
     SetInputMonitoring(bool),
@@ -41,6 +42,9 @@ pub enum EngineCommand {
     SetTrackKind(TrackId, TrackKind),
     RemoveTrack(TrackId),
     LoadClip(TrackId, PathBuf),
+    ClearClip(TrackId),
+    SetClipTrim(TrackId, f32, f32),
+    DeleteClipRange(TrackId, f32, f32),
     SetTrackEnabled(TrackId, bool),
     SetTrackGainDb(TrackId, f32),
     SetTrackSend(TrackId, AuxBus, f32),

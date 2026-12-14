@@ -63,6 +63,10 @@ pub struct AudioAnalysisReport {
 - `TrackKind` are variantele `Audio` și `Vocal`. `SetTrackKind(TrackId, TrackKind)` schimbă tipul pistei și păstrează setările de mix. `StartTrackRecord(TrackId)` înregistrează pe pista Vocal specificată. Capturile sunt succesive, iar fiecare pistă păstrează propria captură. `StartRecord` folosește pista Vocal implicită, ID 1.
 - `SetInputMonitoring(bool)` controlează dacă microfonul intră în ieșirea audio în timpul capturii. Implicit este oprit. Captura rămâne disponibilă pentru redare și export.
 
+- `Seek(f32)` mută cursorul la secunda de proiect indicată, în limitele duratei audio. În timpul capturii comanda este respinsă.
+- `ClearClip(TrackId)` golește clipul și păstrează pista. `SetClipTrim(TrackId, f32, f32)` restrânge porțiunea vizibilă păstrând eșantioanele sursă. `DeleteClipRange(TrackId, f32, f32)` elimină selecția și lipește capetele. Intervalele folosesc secunde relative la clipul vizibil.
+- `Engine::clip_waveform(TrackId)` întoarce durata și maximele absolute ale clipului vizibil. `Engine::live_spectrum()` întoarce 64 de benzi logaritmice normalizate pentru ieșirea master. FFT rulează pe firul apelant.
+
 ## Changelog
 
 - `SetTrackSend(TrackId, AuxBus, f32)` setează nivelul liniar al unui send post-fader către `AuxBus::Reverb` sau `AuxBus::Delay`. Nivelul pornește de la 0, se limitează la `0..=1` și trebuie să fie finit. Returul stereo conține doar semnalul procesat și intră în master la playback și export.

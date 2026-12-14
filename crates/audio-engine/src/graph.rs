@@ -1,4 +1,4 @@
-use dsp::{Delay, Device, Reverb, VocalChain, DEFAULT_ORDER};
+use dsp::{Delay, Device, Reverb, VocalChain, DEFAULT_ORDER, SPECTRUM_FFT_SIZE};
 use rtrb::{Consumer, Producer};
 use shared::{
     MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
@@ -10,6 +10,7 @@ use crate::{empty_snapshot, Frame};
 pub(crate) enum Control {
     Play,
     Stop,
+    Seek(f32),
     StartRecord(usize, Box<RenderTrack>),
     InputMonitoring(bool),
     StopRecord,
@@ -282,7 +283,38 @@ impl LiveWaveform {
     }
 }
 
+pub(crate) struct SpectrumTap {
+    output: triple_buffer::Input<Option<[f32; SPECTRUM_FFT_SIZE]>>,
+    block: [f32; SPECTRUM_FFT_SIZE],
+    len: usize,
+}
+
+impl SpectrumTap {
+    pub(crate) fn new(output: triple_buffer::Input<Option<[f32; SPECTRUM_FFT_SIZE]>>) -> Self {
+        Self {
+            output,
+            block: [0.0; SPECTRUM_FFT_SIZE],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, frame: Frame) {
+        self.block[self.len] = (frame.0 + frame.1) * 0.5;
+        self.len += 1;
+        if self.len == self.block.len() {
+            self.output.write(Some(self.block));
+            self.len = 0;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.output.write(None);
+    }
+}
+
 pub(crate) struct Graph {
+    pub(crate) spectrum: SpectrumTap,
     pub(crate) tracks: Mixer,
     pub(crate) control: Consumer<Control>,
     pub(crate) retired: Producer<Box<RenderTrack>>,
@@ -323,6 +355,13 @@ impl Graph {
                     self.finish_recording();
                     self.cursor = 0;
                     self.tracks.reset();
+                    self.spectrum.clear();
+                }
+                Control::Seek(seconds) => {
+                    let frame = (f64::from(seconds) * f64::from(self.sample_rate)).round() as usize;
+                    self.cursor = frame.min(self.tracks.len());
+                    self.tracks.reset();
+                    self.spectrum.clear();
                 }
                 Control::StartRecord(slot, track) => {
                     for _ in 0..self.input.slots() {
@@ -339,6 +378,7 @@ impl Graph {
                     self.playing = true;
                     self.cursor = 0;
                     self.tracks.reset();
+                    self.spectrum.clear();
                 }
                 Control::InputMonitoring(enabled) => self.input_monitoring = enabled,
                 Control::StopRecord => self.finish_recording(),
@@ -405,6 +445,7 @@ impl Graph {
                     }
                 }
                 mixed = self.tracks.frame(self.cursor, hidden_slot, soloed);
+                self.spectrum.push(mixed);
                 self.cursor += 1;
                 if self.recording.is_none() && self.cursor >= clip_len && !self.tracks.has_tail() {
                     self.playing = false;
@@ -503,7 +544,9 @@ mod tests {
             Settings::default(),
             48_000,
         )));
+        let (spectrum, _) = triple_buffer::triple_buffer(&None);
         let mut graph = Graph {
+            spectrum: SpectrumTap::new(spectrum),
             tracks,
             retired,
             control,
