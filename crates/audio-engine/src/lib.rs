@@ -114,6 +114,11 @@ impl Engine {
                 if self.capture_pending == Some(slot) {
                     return Err("Stop recording before changing the track type".into());
                 }
+                if self.tracks[slot].as_ref().unwrap().kind != kind {
+                    self.change_settings(id, |settings| {
+                        settings.params.bypass = kind == TrackKind::Audio;
+                    })?;
+                }
                 self.tracks[slot].as_mut().unwrap().kind = kind;
                 Ok(())
             }
@@ -294,9 +299,10 @@ impl Engine {
         self.recording_truncated
     }
 
-    pub fn analysis_input(&mut self) -> Result<(u32, Vec<f32>)> {
+    pub fn analysis_input(&mut self, id: TrackId) -> Result<(u32, Vec<f32>)> {
         self.drain_recording();
-        let clip = self.tracks[1]
+        let slot = self.slot(id)?;
+        let clip = self.tracks[slot]
             .as_ref()
             .and_then(|track| track.clip.as_ref())
             .filter(|clip| !clip.samples.is_empty())
@@ -599,6 +605,46 @@ fn empty_snapshot() -> MeterSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_uses_requested_track_id() -> Result<()> {
+        let mut engine = Engine::new();
+        let id = TrackId(42);
+        engine.send_command(EngineCommand::AddTrack {
+            id,
+            name: "Second vocal".into(),
+            kind: TrackKind::Vocal,
+        })?;
+        let slot = engine.slot(id)?;
+        engine.tracks[slot].as_mut().unwrap().clip = Some(Beat {
+            samples: vec![(0.25, 0.75)],
+            sample_rate: 48_000,
+        });
+
+        assert_eq!(engine.analysis_input(id)?, (48_000, vec![0.5]));
+        assert!(engine.analysis_input(TrackId(1)).is_err());
+        assert!(engine.analysis_input(TrackId(99)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changing_track_kind_updates_bypass_without_resetting_parameters() -> Result<()> {
+        let mut engine = Engine::new();
+        let id = TrackId(0);
+        let slot = engine.slot(id)?;
+        let mut params = engine.tracks[slot].as_ref().unwrap().settings.params;
+        params.hpf_hz = 135.0;
+        engine.send_command(EngineCommand::SetTrackParams(id, params))?;
+
+        engine.send_command(EngineCommand::SetTrackKind(id, TrackKind::Vocal))?;
+        let params = engine.tracks[slot].as_ref().unwrap().settings.params;
+        assert!(!params.bypass);
+        assert_eq!(params.hpf_hz, 135.0);
+
+        engine.send_command(EngineCommand::SetTrackKind(id, TrackKind::Audio))?;
+        assert!(engine.tracks[slot].as_ref().unwrap().settings.params.bypass);
+        Ok(())
+    }
 
     #[test]
     fn offline_wav_round_trip_preserves_frames_and_applies_gain() -> Result<()> {
