@@ -23,12 +23,14 @@ mod limiter;
 pub mod presets;
 mod reverb;
 mod sat;
+mod spectrum;
 
 pub use analyzer::Analyzer;
 pub use biquad::Biquad;
 pub use chain::{is_valid_order, ChainMeters, Device, VocalChain, DEFAULT_ORDER, DEVICES};
 pub use delay::Delay;
 pub use reverb::Reverb;
+pub use spectrum::{SpectrumAnalyzer, SPECTRUM_BINS, SPECTRUM_FFT_SIZE};
 pub use presets::{neutral, vocal};
 pub use shared::{EqBand, VocalChainParams};
 
