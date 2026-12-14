@@ -10,14 +10,15 @@ use crate::{empty_snapshot, Frame};
 pub(crate) enum Control {
     Play,
     Stop,
-    StartRecord,
+    StartRecord(usize, Box<RenderTrack>),
+    InputMonitoring(bool),
     StopRecord,
     Replace(usize, Option<Box<RenderTrack>>),
     Settings(usize, Settings),
 }
 
 pub(crate) enum Capture {
-    Start,
+    Start(TrackId),
     Sample(f32),
     Stop,
     Truncated,
@@ -53,7 +54,8 @@ impl Default for Settings {
 
 pub(crate) struct RenderTrack {
     id: TrackId,
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) frame_len: usize,
     pub(crate) settings: Settings,
     pub(crate) chain: VocalChain,
     meter: TrackMeter,
@@ -67,6 +69,7 @@ impl RenderTrack {
         chain.set_device_mask(settings.device_enabled);
         Self {
             id,
+            frame_len: frames.len(),
             frames,
             settings,
             chain,
@@ -89,18 +92,11 @@ impl Mixer {
         }
     }
 
-    pub(crate) fn len(&self, take_len: Option<usize>) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.tracks
             .iter()
-            .enumerate()
-            .filter_map(|(slot, track)| {
-                let track = track.as_ref()?;
-                Some(if slot == 1 {
-                    take_len.unwrap_or(track.frames.len())
-                } else {
-                    track.frames.len()
-                })
-            })
+            .flatten()
+            .map(|track| track.frame_len)
             .max()
             .unwrap_or(0)
     }
@@ -112,13 +108,22 @@ impl Mixer {
             .any(|t| t.settings.enabled && !t.settings.mute && t.settings.solo)
     }
 
-    pub(crate) fn frame(&mut self, index: usize, take: Option<f32>, soloed: bool) -> Frame {
+    pub(crate) fn frame(
+        &mut self,
+        index: usize,
+        hidden_slot: Option<usize>,
+        soloed: bool,
+    ) -> Frame {
         let mut mix = (0.0, 0.0);
         for (slot, track) in self.tracks.iter_mut().enumerate() {
             let Some(track) = track else { continue };
-            let (left, right) = match (slot, take) {
-                (1, Some(sample)) => (sample, sample),
-                _ => track.frames.get(index).copied().unwrap_or_default(),
+            if hidden_slot == Some(slot) {
+                continue;
+            }
+            let (left, right) = if index < track.frame_len {
+                track.frames[index]
+            } else {
+                (0.0, 0.0)
             };
             let (left, right) = track.chain.process_frame(left, right);
             let settings = track.settings;
@@ -161,9 +166,9 @@ impl LiveWaveform {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&mut self, track: TrackId) {
         self.take = Some(WaveformPeaks {
-            track: TrackId(1),
+            track,
             peaks: [0.0; MAX_WAVEFORM_PEAKS],
             len: 0,
             frames_per_peak: 256,
@@ -198,9 +203,11 @@ impl LiveWaveform {
         }
     }
 
-    fn clear(&mut self) {
-        self.take = None;
-        self.changed = true;
+    fn clear_track(&mut self, id: TrackId) {
+        if self.take.as_ref().is_some_and(|take| take.track == id) {
+            self.take = None;
+            self.changed = true;
+        }
     }
 
     fn publish(&mut self) {
@@ -213,7 +220,6 @@ impl LiveWaveform {
 
 pub(crate) struct Graph {
     pub(crate) tracks: Mixer,
-    pub(crate) voice: Vec<f32>,
     pub(crate) control: Consumer<Control>,
     pub(crate) retired: Producer<Box<RenderTrack>>,
     pub(crate) input: Consumer<f32>,
@@ -222,18 +228,16 @@ pub(crate) struct Graph {
     pub(crate) waveform: LiveWaveform,
     pub(crate) sample_rate: u32,
     pub(crate) cursor: usize,
-    pub(crate) voice_len: usize,
-    pub(crate) use_take: bool,
     pub(crate) playing: bool,
-    pub(crate) recording: bool,
+    pub(crate) recording: Option<usize>,
+    pub(crate) input_monitoring: bool,
     pub(crate) recording_truncated: bool,
 }
 
 impl Graph {
     fn finish_recording(&mut self) {
-        if self.recording {
+        if self.recording.take().is_some() {
             let _ = self.recorded.push(Capture::Stop);
-            self.recording = false;
             self.waveform.finish();
         }
     }
@@ -256,31 +260,28 @@ impl Graph {
                     self.cursor = 0;
                     self.tracks.reset();
                 }
-                Control::StartRecord => {
+                Control::StartRecord(slot, track) => {
                     for _ in 0..self.input.slots() {
                         let _ = self.input.pop();
                     }
-                    if self.recorded.slots() < 2 {
-                        continue;
+                    let id = track.id;
+                    if let Some(old) = self.tracks.tracks[slot].replace(track) {
+                        let _ = self.retired.push(old);
                     }
-                    let _ = self.recorded.push(Capture::Start);
-                    self.recording = true;
-                    self.waveform.start();
+                    let _ = self.recorded.push(Capture::Start(id));
+                    self.recording = Some(slot);
+                    self.waveform.start(id);
                     self.recording_truncated = false;
                     self.playing = true;
                     self.cursor = 0;
-                    self.voice_len = 0;
-                    self.use_take = true;
                     self.tracks.reset();
                 }
+                Control::InputMonitoring(enabled) => self.input_monitoring = enabled,
                 Control::StopRecord => self.finish_recording(),
                 Control::Replace(slot, next) => {
                     if let Some(old) = std::mem::replace(&mut self.tracks.tracks[slot], next) {
+                        self.waveform.clear_track(old.id);
                         let _ = self.retired.push(old);
-                    }
-                    if slot == 1 {
-                        self.use_take = false;
-                        self.waveform.clear();
                     }
                 }
                 Control::Settings(slot, settings) => {
@@ -309,39 +310,33 @@ impl Graph {
         }
 
         let soloed = self.tracks.soloed();
-        let clip_len = self.tracks.len(self.use_take.then_some(0));
+        let mut clip_len = self.tracks.len();
         for output in data.chunks_exact_mut(channels) {
             let input = self.input.pop().unwrap_or(0.0);
             let mut mixed = (0.0, 0.0);
             if self.playing {
-                if self.recording {
-                    if self.cursor < self.voice.len() && self.recorded.slots() > 1 {
+                let mut hidden_slot = None;
+                if let Some(slot) = self.recording {
+                    let track = self.tracks.tracks[slot].as_mut().unwrap();
+                    if self.cursor < track.frames.len() && self.recorded.slots() > 1 {
                         let _ = self.recorded.push(Capture::Sample(input));
-                        self.voice[self.cursor] = input;
+                        track.frames[self.cursor] = (input, input);
+                        track.frame_len = self.cursor + 1;
+                        clip_len = clip_len.max(track.frame_len);
                         self.waveform.add(input);
-                        self.voice_len = self.cursor + 1;
+                        if !self.input_monitoring {
+                            hidden_slot = Some(slot);
+                        }
                     } else {
                         let _ = self.recorded.push(Capture::Truncated);
-                        self.recording = false;
+                        self.recording = None;
                         self.recording_truncated = true;
                         self.waveform.finish();
                     }
                 }
-                let take = self.use_take.then(|| {
-                    if self.cursor < self.voice_len {
-                        self.voice[self.cursor]
-                    } else {
-                        0.0
-                    }
-                });
-                mixed = self.tracks.frame(self.cursor, take, soloed);
+                mixed = self.tracks.frame(self.cursor, hidden_slot, soloed);
                 self.cursor += 1;
-                let len = if self.use_take {
-                    clip_len.max(self.voice_len)
-                } else {
-                    clip_len
-                };
-                if !self.recording && self.cursor >= len {
+                if self.recording.is_none() && self.cursor >= clip_len {
                     self.playing = false;
                     self.cursor = 0;
                     self.tracks.reset();
@@ -377,7 +372,7 @@ impl Graph {
         }
         snapshot.playhead_sec = self.cursor as f32 / self.sample_rate as f32;
         snapshot.is_playing = self.playing;
-        snapshot.is_recording = self.recording;
+        snapshot.is_recording = self.recording.is_some();
         snapshot.recording_truncated = self.recording_truncated;
         self.meters.write(snapshot);
         self.waveform.publish();
@@ -413,7 +408,6 @@ mod tests {
         let mut graph = Graph {
             tracks,
             retired,
-            voice: vec![0.0; 4],
             control,
             input,
             recorded,
@@ -421,24 +415,28 @@ mod tests {
             waveform: LiveWaveform::new(waveform, 48_000),
             sample_rate: 48_000,
             recording_truncated: false,
-            use_take: true,
             cursor: 0,
-            voice_len: 0,
             playing: false,
-            recording: false,
+            recording: None,
+            input_monitoring: false,
         };
         let mut output = [0.0_f32; 2];
-        assert!(commands.push(Control::StartRecord).is_ok());
+        let mut capture =
+            RenderTrack::new(TrackId(1), vec![(0.0, 0.0); 4], Settings::default(), 48_000);
+        capture.frame_len = 0;
+        assert!(commands
+            .push(Control::StartRecord(1, Box::new(capture)))
+            .is_ok());
         graph.render(&mut output, 2);
         assert!(snapshot.read().is_recording);
         assert_eq!(peaks.read().unwrap().frame_count, 1);
-        assert!(matches!(take.pop().unwrap(), Capture::Start));
+        assert!(matches!(take.pop().unwrap(), Capture::Start(TrackId(1))));
         assert!(matches!(take.pop().unwrap(), Capture::Sample(0.0)));
 
         microphone.push(0.25).unwrap();
         graph.render(&mut output, 2);
         assert!(matches!(take.pop().unwrap(), Capture::Sample(0.25)));
-        assert_eq!(output, [0.5, 0.25]);
+        assert_eq!(output, [0.25, 0.0]);
         assert_eq!(peaks.read().unwrap().peaks[0], 0.25);
 
         assert!(commands.push(Control::Stop).is_ok());
@@ -454,23 +452,36 @@ mod tests {
 
         let mut order = dsp::DEFAULT_ORDER;
         order.swap(0, 1);
+        let mut capture = RenderTrack::new(
+            TrackId(8),
+            vec![(0.0, 0.0); 4],
+            Settings {
+                order,
+                ..Settings::default()
+            },
+            48_000,
+        );
+        capture.frame_len = 0;
+        assert!(commands.push(Control::InputMonitoring(true)).is_ok());
         assert!(commands
-            .push(Control::Settings(
-                1,
-                Settings {
-                    order,
-                    ..Settings::default()
-                }
-            ))
+            .push(Control::StartRecord(2, Box::new(capture)))
             .is_ok());
-        assert!(commands.push(Control::StartRecord).is_ok());
-        graph.render(&mut [0.0_f32; 10], 2);
+        graph.render(&mut [0.0_f32; 2], 2);
+        microphone.push(0.125).unwrap();
+        graph.render(&mut output, 2);
+        assert_eq!(output, [0.625, 0.375]);
+        assert_eq!(peaks.read().unwrap().track, TrackId(8));
+        graph.render(&mut [0.0_f32; 6], 2);
         assert_eq!(
-            graph.tracks.tracks[1].as_ref().unwrap().chain.order(),
+            graph.tracks.tracks[2].as_ref().unwrap().chain.order(),
             &order
         );
+        assert_eq!(
+            graph.tracks.tracks[1].as_ref().unwrap().frames[1],
+            (0.25, 0.25)
+        );
         assert!(!snapshot.read().is_recording);
-        assert!(matches!(take.pop().unwrap(), Capture::Start));
+        assert!(matches!(take.pop().unwrap(), Capture::Start(TrackId(8))));
         for _ in 0..4 {
             assert!(matches!(take.pop().unwrap(), Capture::Sample(_)));
         }
@@ -484,7 +495,7 @@ mod tests {
 fn live_waveform_compacts_across_the_full_take() {
     let (writer, mut reader) = triple_buffer::triple_buffer(&None);
     let mut waveform = LiveWaveform::new(writer, 48_000);
-    waveform.start();
+    waveform.start(TrackId(1));
     for index in 0..=MAX_WAVEFORM_PEAKS * 256 {
         let sample = match index {
             256 => -0.75,
