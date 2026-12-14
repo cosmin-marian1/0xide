@@ -78,7 +78,7 @@ struct UiState { tracks: Vec<TrackView>, clips: Vec<ClipView>, rack: Vec<RackSlo
 | 2 | `EngineCommand::SetTrackEnabled(TrackId, bool)` / `SetTrackGainDb(TrackId, f32)` / `SetTrackMute/Solo` | `shared` + engine | **DA** |
 | 3 | `EngineCommand::LoadClip(TrackId, PathBuf)` (generalizează `LoadBeat`) | `shared` + engine | **DA** |
 | 4 | `TrackId` (newtype) + `MeterSnapshot` pe trackuri: `track_peaks: Vec<(f32,f32)>` sau `[TrackMeter; N]` + `recording_truncated: bool` + `playhead_per_track` | `shared` | **DA** |
-| 5 | `MeterSnapshot.peak_hold: Vec<f32>` (peak-hold per track) | `shared` | **DA** |
+| 5 | peak-hold: NU în `MeterSnapshot` (e `Copy`, trece prin `triple_buffer`). Per track → `Engine::track_meter(TrackId)`; pentru track-ul selectat, opțional un `f32` în snapshot | engine + `shared` | **DA** doar dacă adăugăm câmpul `f32` |
 | 6 | Waveform live: engine expune buffer de peak-uri descris (downsampled) pt trackul în curs de înregistrare | engine + `shared` | **DA** (tip nou) |
 
 > Regulă: 1–6 = schimbări de contract, nu se ating fără acordul lui cosmin în chat (§4 contracts.md / RULES §3.4). Până la acord, UI-ul poate merge cu `MockEngineBridge` extins + liste locale.
@@ -132,6 +132,56 @@ Ce NU împrumutăm acum din Ableton: Session view / clip launching (scenes) — 
 | 8 | UI: sidebar files (tree + iconițe open/refresh/new folder/reveal) | gemini | #5 | open folder schimbă dir; refresh re-citește; new folder creează; reveal deschide `xdg-open` |
 | 9 | UI: rack de jos (opțiunea A) cu drag-reorder | gemini | #5, #6 | reordonezi sloturi prin drag; ordinea se reflectă în `VocalChain` | 
 | 10 | DSP: expunere ordine efecte per track (dacă A necesită `VocalChain::set_order`) | deepseek | #1 | `cargo test -p dsp` verde (ordine schimbată = output schimbat așteptat) |
+
+## 6.1 Prompt gata de lipit pentru `@gpt` (task #1, contract V0.2)
+
+> Decizie cosmin (14 dec, 10:35): contractul merge întâi, apoi engine, apoi UI. Promptul de mai jos se lipește ca atare în codex.
+
+```
+Context: repo /home/cosmin/Desktop/Projects/0xide, branch de lucru curent `t7-integration-qa`,
+workspace Rust: crates/{shared,dsp,audio-engine,ai-mixer,ui}. Citește plan/RULES.md,
+plan/ui-plan.md §4 și plan/fise/contracts.md înainte de orice editare.
+
+Task: V0.2 UI-plan #1 — tipuri noi în `crates/shared` + update `plan/fise/contracts.md`.
+Bază: plan/ui-plan.md §4, rândurile 1–6.
+
+Fișiere permise (ownership): `crates/shared/**`, `plan/fise/contracts.md`.
+`crates/audio-engine/**` se atinge doar cât să compileze cu noile tipuri (rândul #2 = taskul următor,
+același owner). `crates/ui/**` NU se atinge — owner `gemini`; dacă apare break acolo, anunță
+`@gemini` în camera `0xide` cu eroarea exactă. `crates/dsp/**` NU se atinge — owner `deepseek`.
+
+De adăugat în `shared` (păstrează serde + Copy/PartialEq unde are sens):
+
+1. `TrackId` — newtype peste u32 (`Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize`).
+2. `EngineCommand` — variante noi, fără să elimini variantele V0.1 (LoadBeat/SetBeatGainDb/SetVocalGainDb
+   rămân, marcate `#[deprecated]` sau documentate ca alias pentru track-ul implicit):
+   - `AddTrack { id: TrackId, name: String }`
+   - `RemoveTrack(TrackId)`
+   - `SetTrackEnabled(TrackId, bool)`
+   - `SetTrackGainDb(TrackId, f32)`
+   - `SetTrackMute(TrackId, bool)`
+   - `SetTrackSolo(TrackId, bool)`
+   - `LoadClip { track: TrackId, path: PathBuf }`
+3. `TrackMeter { peak_l: f32, peak_r: f32, peak_hold: f32 }` (`Copy`) și
+   `MeterSnapshot.tracks: Vec<TrackMeter>` — sursă de adevăr pentru N trackuri, ordinea = ordinea trackurilor
+   din engine. Câmpurile V0.1 (`vocal_peak_l`...) rămân, ca să nu rupă UI-ul până la #5.
+4. `MeterSnapshot.recording_truncated: bool` (buffer plin, înregistrare tăiată).
+5. Waveform live: `pub struct WaveformPeaks { pub track: TrackId, pub peaks: Vec<f32>, pub done: bool }`
+   + `MeterSnapshot.live_waveform: Option<WaveformPeaks>` (peak-uri downsample, max 2048 valori, `[-1,1]`).
+6. `Default` pentru `MeterSnapshot` (neutru: zeros, `is_playing=false`, `tracks: Vec::new()`).
+
+Acceptare:
+- `cargo test -p shared` verde, cu teste noi: serde_json round-trip identic pe fiecare variantă/struct nouă
+  și pe un `MeterSnapshot` populat; `Default::default()` respectă valorile neutre.
+- `cargo check --workspace` verde (dacă pică doar în `crates/ui`, nu edita acolo: raportează `@gemini`).
+- `contracts.md` actualizat cu semnăturile exacte de mai sus + un `Changelog` de o linie
+  (`V0.2 #1: TrackId, EngineCommand per-track, MeterSnapshot.tracks/recording_truncated/live_waveform`).
+
+Interzis: reformatare generală, refactor necerut, variante scoase, atins `crates/ui` sau `crates/dsp`.
+
+La final, în camera `0xide`: `#1 gata — cargo test -p shared + cargo check --workspace verzi, commit <hash>`,
+apoi treci direct la #2 (engine N trackuri) și anunță `@gemini` că poate începe #4 (scos visualizer).
+```
 
 ## 7. Ce NU se face în acest pas
 
