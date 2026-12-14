@@ -9,7 +9,7 @@ use egui::{
 };
 use shared::{
     AiEngineerRequest, AiEngineerResponse, EngineCommand, MeterSnapshot, Provider, TrackId,
-    VocalChainParams,
+    VocalChainParams, WaveformPeaks,
 };
 
 use crate::browser::FileBrowser;
@@ -18,6 +18,9 @@ use crate::theme;
 pub trait EngineBridge {
     fn send(&mut self, cmd: EngineCommand) -> Result<(), String>;
     fn meters(&mut self) -> MeterSnapshot;
+    fn live_waveform(&mut self) -> Option<WaveformPeaks> {
+        None
+    }
     fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String>;
 }
 
@@ -1294,8 +1297,18 @@ impl eframe::App for OxideApp {
         self.poll_ai_result();
         let meters = self.engine.meters();
 
-        // Append live recording peak to vocal track waveform
-        if meters.is_recording {
+        // Pull live recording waveform from engine (#3)
+        if let Some(live) = self.engine.live_waveform().filter(|w| w.len > 0) {
+            let tid = live.track.0 as usize;
+            if let Some(track) = self.tracks.get_mut(tid) {
+                let count = live.len.min(live.peaks.len());
+                track.waveform.clear();
+                track.waveform.extend_from_slice(&live.peaks[..count]);
+                if live.sample_rate > 0 {
+                    track.clip_dur_sec = live.frame_count as f32 / live.sample_rate as f32;
+                }
+            }
+        } else if meters.is_recording {
             if let Some(vocal) = self.tracks.get_mut(1) {
                 let peak = meters.vocal_peak_l.max(meters.vocal_peak_r).clamp(0.02, 1.0);
                 vocal.waveform.push(peak);

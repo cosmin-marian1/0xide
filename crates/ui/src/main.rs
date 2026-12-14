@@ -6,7 +6,7 @@ mod theme;
 pub use app::{EngineBridge, MockEngineBridge, OxideApp};
 
 use audio_engine::Engine;
-use shared::{EngineCommand, MeterSnapshot};
+use shared::{EngineCommand, MeterSnapshot, WaveformPeaks};
 
 struct AudioEngineBridge(Engine);
 
@@ -19,6 +19,10 @@ impl EngineBridge for AudioEngineBridge {
 
     fn meters(&mut self) -> MeterSnapshot {
         self.0.meter_snapshot()
+    }
+
+    fn live_waveform(&mut self) -> Option<WaveformPeaks> {
+        self.0.live_waveform()
     }
 
     fn analysis_input(&mut self) -> Result<(u32, Vec<f32>), String> {
