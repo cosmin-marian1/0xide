@@ -511,4 +511,111 @@ mod tests {
         assert_eq!(app.tracks[1].clips[0].id, snap2.tracks[1].clips[0].id.0);
         assert_eq!(app.tracks[1].clips[0].id, right_id);
     }
+
+    #[test]
+    fn project_snapshot_matches_non_contiguous_track_ids_removes_deleted_and_syncs_chain() {
+        struct SnapshotBridge {
+            snapshot: audio_engine::ProjectSnapshot,
+        }
+        impl EngineBridge for SnapshotBridge {
+            fn send(&mut self, _cmd: EngineCommand) -> Result<(), String> {
+                Ok(())
+            }
+            fn meters(&mut self) -> MeterSnapshot {
+                MeterSnapshot::default()
+            }
+            fn analysis_input(&mut self, _track: TrackId) -> Result<(u32, Vec<f32>), String> {
+                Err("unused".to_owned())
+            }
+            fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
+                Some(audio_engine::ProjectSnapshot {
+                    bpm: self.snapshot.bpm,
+                    tracks: self
+                        .snapshot
+                        .tracks
+                        .iter()
+                        .map(|t| audio_engine::TrackSnapshot {
+                            id: t.id,
+                            name: t.name.clone(),
+                            kind: t.kind,
+                            clips: Vec::new(),
+                            params: t.params,
+                            order: t.order,
+                            device_enabled: t.device_enabled,
+                            gain: t.gain,
+                            reverb_send: t.reverb_send,
+                            delay_send: t.delay_send,
+                            enabled: t.enabled,
+                            mute: t.mute,
+                            solo: t.solo,
+                        })
+                        .collect(),
+                })
+            }
+        }
+
+        let bridge = SnapshotBridge {
+            snapshot: audio_engine::ProjectSnapshot {
+                bpm: 135.0,
+                tracks: vec![
+                    audio_engine::TrackSnapshot {
+                        id: TrackId(0),
+                        name: "Beat".to_owned(),
+                        kind: TrackKind::Audio,
+                        clips: Vec::new(),
+                        params: dsp::neutral(),
+                        order: [0, 1, 2, 3, 4],
+                        device_enabled: [true, false, true, false, false, false, true],
+                        gain: 1.0,
+                        reverb_send: 0.0,
+                        delay_send: 0.0,
+                        enabled: true,
+                        mute: false,
+                        solo: false,
+                    },
+                    audio_engine::TrackSnapshot {
+                        id: TrackId(5),
+                        name: "Lead 5".to_owned(),
+                        kind: TrackKind::Vocal,
+                        clips: Vec::new(),
+                        params: dsp::vocal(),
+                        order: [2, 0, 4, 1, 3],
+                        device_enabled: [true, false, true, false, true, true, false],
+                        gain: 1.0,
+                        reverb_send: 0.2,
+                        delay_send: 0.1,
+                        enabled: true,
+                        mute: false,
+                        solo: false,
+                    },
+                ],
+            },
+        };
+
+        let app = OxideApp::new(Box::new(bridge));
+        // Initial sync should have removed default TrackId(1) and kept TrackId(0) + TrackId(5)
+        assert_eq!(app.tracks.len(), 2);
+        assert_eq!(app.tracks[0].engine_id, TrackId(0));
+        assert_eq!(app.tracks[1].engine_id, TrackId(5));
+        assert_eq!(app.tracks[1].name, "Lead 5");
+        assert_eq!(
+            app.tracks[1].chain_order,
+            [
+                ChainDevice::Eq,
+                ChainDevice::Hpf,
+                ChainDevice::Comp,
+                ChainDevice::Gate,
+                ChainDevice::DeEsser,
+            ]
+        );
+        assert_eq!(
+            app.tracks[1].active_plugins,
+            vec![
+                ChainDevice::Eq,
+                ChainDevice::Hpf,
+                ChainDevice::Comp,
+                ChainDevice::Sat,
+            ]
+        );
+    }
 }

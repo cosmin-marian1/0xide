@@ -195,6 +195,19 @@ impl ChainDevice {
             Self::Limiter => 6,
         }
     }
+
+    pub(super) fn from_mask_index(idx: u8) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Hpf),
+            1 => Some(Self::Gate),
+            2 => Some(Self::Eq),
+            3 => Some(Self::DeEsser),
+            4 => Some(Self::Comp),
+            5 => Some(Self::Sat),
+            6 => Some(Self::Limiter),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn track_kind_label(kind: TrackKind) -> &'static str {
@@ -207,6 +220,7 @@ pub(super) fn track_kind_label(kind: TrackKind) -> &'static str {
 #[derive(Debug, Clone)]
 pub(super) struct TrackView {
     pub(super) id: usize,
+    pub(super) engine_id: TrackId,
     pub(super) name: String,
     pub(super) kind: TrackKind,
     pub(super) enabled: bool,
@@ -233,6 +247,7 @@ impl TrackView {
         };
         Self {
             id,
+            engine_id: TrackId(id.saturating_sub(1) as u32),
             name: name.into(),
             kind,
             enabled: true,
@@ -352,13 +367,24 @@ impl OxideApp {
         if snapshot.bpm.is_finite() {
             self.bpm = snapshot.bpm.clamp(40.0, 240.0);
         }
-        while self.tracks.len() < snapshot.tracks.len() {
-            let next_id = self.tracks.len() + 1;
-            let name = snapshot.tracks[self.tracks.len()].name.clone();
-            self.tracks.push(TrackView::new(next_id, name));
-        }
-        for (idx, snap_track) in snapshot.tracks.iter().enumerate() {
-            let track = &mut self.tracks[idx];
+
+        let mut existing = std::mem::take(&mut self.tracks);
+        let mut synced = Vec::with_capacity(snapshot.tracks.len());
+
+        for snap_track in &snapshot.tracks {
+            let mut track = if let Some(pos) =
+                existing.iter().position(|t| t.engine_id == snap_track.id)
+            {
+                existing.remove(pos)
+            } else {
+                let mut created =
+                    TrackView::new(snap_track.id.0 as usize + 1, snap_track.name.clone());
+                created.engine_id = snap_track.id;
+                created
+            };
+
+            track.engine_id = snap_track.id;
+            track.id = snap_track.id.0 as usize + 1;
             track.name = snap_track.name.clone();
             track.kind = snap_track.kind;
             track.params = snap_track.params;
@@ -372,6 +398,27 @@ impl OxideApp {
             track.enabled = snap_track.enabled;
             track.muted = snap_track.mute;
             track.solo = snap_track.solo;
+
+            let mut chain_order = track.chain_order;
+            for (slot, &dev_id) in snap_track.order.iter().enumerate() {
+                if let Some(dev) = ChainDevice::from_mask_index(dev_id) {
+                    chain_order[slot] = dev;
+                }
+            }
+            track.chain_order = chain_order;
+
+            let mut active_plugins = Vec::with_capacity(7);
+            for dev in chain_order {
+                if snap_track.device_enabled[dev.mask_index()] {
+                    active_plugins.push(dev);
+                }
+            }
+            for dev in [ChainDevice::Sat, ChainDevice::Limiter] {
+                if snap_track.device_enabled[dev.mask_index()] {
+                    active_plugins.push(dev);
+                }
+            }
+            track.active_plugins = active_plugins;
 
             let clips_match = track.clips.len() == snap_track.clips.len()
                 && track
@@ -405,6 +452,13 @@ impl OxideApp {
                     .map(|c| c.start_sec + c.dur_sec)
                     .fold(0.0_f32, f32::max);
             }
+
+            synced.push(track);
+        }
+
+        self.tracks = synced;
+        if !self.tracks.is_empty() && self.selected_track >= self.tracks.len() {
+            self.selected_track = self.tracks.len() - 1;
         }
     }
 
