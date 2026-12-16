@@ -642,4 +642,15 @@ mod tests {
         assert!((SnapMode::Sixteenth.snap_sec(1.37, 120.0) - 1.375).abs() < 1e-5);
         assert_eq!(SnapMode::Beat.snap_sec(-0.4, 120.0), 0.0);
     }
+
+    #[test]
+    fn zoom_at_cursor_keeps_time_point_anchored() {
+        let old_zoom = 1.0;
+        let new_zoom = 2.0;
+        let old_scroll = 96.0; // 2.0s at 48 px/s
+        let cursor_rel_x = 144.0; // +3.0s -> t = 5.0s under cursor
+        let new_scroll = super::playlist::zoom_scroll_offset(old_zoom, new_zoom, old_scroll, cursor_rel_x);
+        // At new_zoom = 2.0 (96 px/s), t = 5.0s is at 480 px; 480 - 144 = 336 px
+        assert!((new_scroll - 336.0).abs() < 1e-4);
+    }
 }

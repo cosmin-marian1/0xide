@@ -174,7 +174,7 @@ impl OxideApp {
             ui.separator();
             ui.label(RichText::new("Zoom").small().color(theme::TEXT_SECONDARY));
             ui.add(
-                egui::Slider::new(&mut self.timeline_zoom, 0.5..=4.0)
+                egui::Slider::new(&mut self.timeline_zoom, 0.5..=8.0)
                     .show_value(false)
                     .max_decimals(1),
             );
@@ -194,6 +194,18 @@ impl OxideApp {
                         ui.selectable_value(&mut self.snap_mode, mode, mode.label());
                     }
                 });
+            let follow_btn = egui::Button::new("Follow").small().fill(if self.follow_playhead {
+                theme::ACCENT_LILAC.gamma_multiply(0.3)
+            } else {
+                theme::BG_WIDGET
+            });
+            if ui
+                .add(follow_btn)
+                .on_hover_text("Urmărește playhead-ul în timpul redării")
+                .clicked()
+            {
+                self.follow_playhead = !self.follow_playhead;
+            }
             ui.separator();
             let has_sel = self
                 .clip_selection
@@ -435,8 +447,9 @@ impl OxideApp {
                     });
 
                     // Right column: horizontal-only ScrollArea for inner timeline lanes + playhead
-                    egui::ScrollArea::horizontal()
+                    let scroll_out = egui::ScrollArea::horizontal()
                         .id_salt("playlist_lanes_hscroll")
+                        .horizontal_scroll_offset(self.timeline_scroll_x)
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 for idx in 0..track_count {
@@ -649,7 +662,7 @@ impl OxideApp {
                                         theme::METER_SAFE,
                                         Stroke::NONE,
                                     ));
-                                    if meters.is_playing {
+                                    if self.follow_playhead && meters.is_playing {
                                         ui.scroll_to_rect(
                                             Rect::from_center_size(
                                                 Pos2::new(ph_x, y0),
@@ -661,6 +674,32 @@ impl OxideApp {
                                 }
                             });
                         });
+
+                    self.timeline_scroll_x = scroll_out.state.offset.x;
+                    let viewport = scroll_out.inner_rect;
+                    let (ctrl_scroll_y, pointer_pos) = ui.input(|i| {
+                        let scroll_y = if i.modifiers.ctrl {
+                            i.raw_scroll_delta.y
+                        } else {
+                            0.0
+                        };
+                        (scroll_y, i.pointer.hover_pos())
+                    });
+                    if ctrl_scroll_y.abs() > 0.1 {
+                        if let Some(pos) = pointer_pos.filter(|p| viewport.contains(*p)) {
+                            let old_zoom = self.timeline_zoom;
+                            let factor = if ctrl_scroll_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                            let new_zoom = (old_zoom * factor).clamp(0.5, 8.0);
+                            let cursor_rel_x = (pos.x - viewport.left()).max(0.0);
+                            self.timeline_scroll_x = zoom_scroll_offset(
+                                old_zoom,
+                                new_zoom,
+                                self.timeline_scroll_x,
+                                cursor_rel_x,
+                            );
+                            self.timeline_zoom = new_zoom;
+                        }
+                    }
                 });
             });
 
@@ -749,6 +788,18 @@ fn paint_clip_block(
             Stroke::new(1.5_f32, wave_color),
         );
     }
+}
+
+pub(super) fn zoom_scroll_offset(
+    old_zoom: f32,
+    new_zoom: f32,
+    old_scroll_x: f32,
+    cursor_rel_x: f32,
+) -> f32 {
+    let old_px = (48.0 * old_zoom).max(1.0);
+    let new_px = (48.0 * new_zoom).max(1.0);
+    let t_under_cursor = (old_scroll_x + cursor_rel_x) / old_px;
+    (t_under_cursor * new_px - cursor_rel_x).max(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
