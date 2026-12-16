@@ -16,6 +16,7 @@ pub struct FileEntry {
 pub struct FileBrowser {
     pub working_dir: PathBuf,
     pub dir_input: String,
+    pub search_query: String,
     pub entries: Vec<FileEntry>,
     pub new_folder_name: String,
     pub show_new_folder: bool,
@@ -27,6 +28,7 @@ impl Default for FileBrowser {
         let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut browser = Self {
             dir_input: dir.display().to_string(),
+            search_query: String::new(),
             working_dir: dir,
             entries: Vec::new(),
             new_folder_name: String::new(),
@@ -152,6 +154,23 @@ impl FileBrowser {
             }
         });
 
+        ui.horizontal(|ui| {
+            let clear_w = if self.search_query.is_empty() { 0.0 } else { 24.0 };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .desired_width((ui.available_width() - clear_w).max(80.0))
+                    .hint_text("Caută fișiere / foldere..."),
+            );
+            if !self.search_query.is_empty()
+                && ui
+                    .small_button("x")
+                    .on_hover_text("Șterge căutarea")
+                    .clicked()
+            {
+                self.search_query.clear();
+            }
+        });
+
         if self.show_new_folder {
             ui.horizontal(|ui| {
                 ui.add(
@@ -190,6 +209,7 @@ impl FileBrowser {
         ui.separator();
 
         let mut nav_target = None;
+        let query = self.search_query.trim().to_owned();
         egui::ScrollArea::vertical()
             .id_salt("browser_file_tree")
             .show(ui, |ui| {
@@ -200,7 +220,12 @@ impl FileBrowser {
                             .color(theme::TEXT_SECONDARY),
                     );
                 }
+                let mut shown = 0usize;
                 for entry in &self.entries {
+                    if !matches_query(&entry.name, &query) {
+                        continue;
+                    }
+                    shown += 1;
                     let label = if entry.is_dir {
                         format!("▸ {}/", entry.name)
                     } else {
@@ -222,6 +247,13 @@ impl FileBrowser {
                         }
                     }
                 }
+                if !self.entries.is_empty() && shown == 0 {
+                    ui.label(
+                        RichText::new(format!("Niciun rezultat pentru \"{query}\"."))
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
             });
 
         if let Some(dir) = nav_target {
@@ -241,4 +273,54 @@ fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+}
+
+fn normalize_for_search(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        for lc in ch.to_lowercase() {
+            let mapped = match lc {
+                'á' | 'à' | 'â' | 'ä' | 'ã' | 'ă' | 'å' => 'a',
+                'é' | 'è' | 'ê' | 'ë' => 'e',
+                'í' | 'ì' | 'î' | 'ï' => 'i',
+                'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+                'ú' | 'ù' | 'û' | 'ü' => 'u',
+                'ñ' => 'n',
+                'ș' | 'ş' => 's',
+                'ț' | 'ţ' => 't',
+                'ç' => 'c',
+                '-' | '_' | '–' | '—' | '.' => ' ',
+                other => other,
+            };
+            out.push(mapped);
+        }
+    }
+    out
+}
+
+pub fn matches_query(name: &str, query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let norm_name = normalize_for_search(name);
+    let norm_query = normalize_for_search(trimmed);
+    norm_query
+        .split_whitespace()
+        .all(|token| norm_name.contains(token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_query;
+
+    #[test]
+    fn matches_artist_and_title_with_diacritics() {
+        let name = "Tego Calderon - Cosa Buena Instrumental.wav";
+        assert!(matches_query(name, ""));
+        assert!(matches_query(name, "tego calderon cosa buena"));
+        assert!(matches_query(name, "Tego Calderón – Cosa Buena"));
+        assert!(matches_query(name, "cosa tego"));
+        assert!(!matches_query(name, "tego remix"));
+    }
 }
