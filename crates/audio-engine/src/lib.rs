@@ -26,12 +26,17 @@ const OFFLINE_RATE: u32 = 48_000;
 const MAX_RECORD_SECONDS: usize = 120;
 
 pub struct Engine {
-    tracks: [Option<Track>; MAX_TRACKS],
+    project: Project,
     recording_truncated: bool,
     capture_pending: Option<usize>,
     input_monitoring: bool,
     active: Option<Active>,
     initial_seek: f32,
+}
+
+struct Project {
+    tracks: [Option<Track>; MAX_TRACKS],
+    bpm: f32,
     next_clip_id: u64,
 }
 
@@ -90,6 +95,34 @@ impl Clip {
     fn duration(&self) -> f64 {
         self.range.len() as f64 / f64::from(self.source.sample_rate)
     }
+}
+
+pub struct ProjectSnapshot {
+    pub bpm: f32,
+    pub tracks: Vec<TrackSnapshot>,
+}
+
+pub struct TrackSnapshot {
+    pub id: TrackId,
+    pub name: String,
+    pub kind: TrackKind,
+    pub clips: Vec<ClipSnapshot>,
+    pub params: VocalChainParams,
+    pub order: [u8; 5],
+    pub device_enabled: [bool; 7],
+    pub gain: f32,
+    pub reverb_send: f32,
+    pub delay_send: f32,
+    pub enabled: bool,
+    pub mute: bool,
+    pub solo: bool,
+}
+
+pub struct ClipSnapshot {
+    pub id: ClipId,
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub name: String,
 }
 
 pub struct ClipPreview {
@@ -166,13 +199,16 @@ impl Engine {
         vocal.settings.params = VocalChainParams::default();
         tracks[1] = Some(vocal);
         Self {
-            tracks,
+            project: Project {
+                tracks,
+                bpm: 128.0,
+                next_clip_id: 0,
+            },
             recording_truncated: false,
             capture_pending: None,
             input_monitoring: false,
             active: None,
             initial_seek: 0.0,
-            next_clip_id: 0,
         }
     }
 
@@ -192,12 +228,12 @@ impl Engine {
                 if self.capture_pending == Some(slot) {
                     return Err("Stop recording before changing the track type".into());
                 }
-                if self.tracks[slot].as_ref().unwrap().kind != kind {
+                if self.project.tracks[slot].as_ref().unwrap().kind != kind {
                     self.change_settings(id, |settings| {
                         settings.params.bypass = kind == TrackKind::Audio;
                     })?;
                 }
-                self.tracks[slot].as_mut().unwrap().kind = kind;
+                self.project.tracks[slot].as_mut().unwrap().kind = kind;
                 Ok(())
             }
             EngineCommand::SetInputMonitoring(enabled) => {
@@ -223,6 +259,13 @@ impl Engine {
             } => self.move_clip(clip, target_track, start_sec),
             EngineCommand::SetClipTrim(id, start, end) => self.edit_clip(id, start, end, false),
             EngineCommand::DeleteClipRange(id, start, end) => self.edit_clip(id, start, end, true),
+            EngineCommand::SetTempo(bpm) => {
+                if !(40.0..=240.0).contains(&bpm) {
+                    return Err("tempo must be between 40 and 240 BPM".into());
+                }
+                self.project.bpm = bpm;
+                Ok(())
+            }
             EngineCommand::Seek(seconds) => {
                 self.drain_recording();
                 if self.capture_pending.is_some() {
@@ -305,7 +348,7 @@ impl Engine {
             return Err("The previous capture is still active".into());
         }
         let slot = self.slot(id)?;
-        let track = self.tracks[slot].as_ref().unwrap();
+        let track = self.project.tracks[slot].as_ref().unwrap();
         if track.kind != TrackKind::Vocal {
             return Err("Select a Vocal track to record".into());
         }
@@ -326,7 +369,8 @@ impl Engine {
     }
 
     pub fn track_name(&self, id: TrackId) -> Option<&str> {
-        self.tracks
+        self.project
+            .tracks
             .iter()
             .flatten()
             .find(|track| track.id == id)
@@ -334,7 +378,8 @@ impl Engine {
     }
 
     fn slot(&self, id: TrackId) -> Result<usize> {
-        self.tracks
+        self.project
+            .tracks
             .iter()
             .position(|track| track.as_ref().is_some_and(|track| track.id == id))
             .ok_or_else(|| format!("Unknown track {}", id.0).into())
@@ -345,6 +390,7 @@ impl Engine {
             return Err(format!("Track {} already exists", id.0).into());
         }
         let slot = self
+            .project
             .tracks
             .iter()
             .position(Option::is_none)
@@ -354,7 +400,7 @@ impl Engine {
             let renderer = track.renderer(&[], active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
-        self.tracks[slot] = Some(track);
+        self.project.tracks[slot] = Some(track);
         Ok(())
     }
 
@@ -368,16 +414,16 @@ impl Engine {
             return Err("Beat and Vocal tracks cannot be removed".into());
         }
         self.update(Control::Replace(slot, None))?;
-        self.tracks[slot] = None;
+        self.project.tracks[slot] = None;
         Ok(())
     }
 
     fn change_settings(&mut self, id: TrackId, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let slot = self.slot(id)?;
-        let mut settings = self.tracks[slot].as_ref().unwrap().settings;
+        let mut settings = self.project.tracks[slot].as_ref().unwrap().settings;
         change(&mut settings);
         self.update(Control::Settings(slot, settings))?;
-        self.tracks[slot].as_mut().unwrap().settings = settings;
+        self.project.tracks[slot].as_mut().unwrap().settings = settings;
         Ok(())
     }
 
@@ -400,7 +446,7 @@ impl Engine {
         }
         let mut snapshot = empty_snapshot();
         snapshot.playhead_sec = self.initial_seek;
-        for track in self.tracks.iter().flatten() {
+        for track in self.project.tracks.iter().flatten() {
             snapshot.tracks[usize::from(snapshot.track_count)] = TrackMeter {
                 id: track.id,
                 ..TrackMeter::default()
@@ -441,7 +487,7 @@ impl Engine {
     pub fn analysis_input(&mut self, id: TrackId) -> Result<(u32, Vec<f32>)> {
         self.drain_recording();
         let slot = self.slot(id)?;
-        let track = self.tracks[slot].as_ref().unwrap();
+        let track = self.project.tracks[slot].as_ref().unwrap();
         let rate = track
             .clips
             .first()
@@ -470,12 +516,51 @@ impl Engine {
         self.load_clip(TrackId(0), path)
     }
 
+    pub fn project_snapshot(&mut self) -> ProjectSnapshot {
+        self.drain_recording();
+        let tracks = self
+            .project
+            .tracks
+            .iter()
+            .flatten()
+            .map(|track| TrackSnapshot {
+                id: track.id,
+                name: track.name.clone(),
+                kind: track.kind,
+                clips: track
+                    .clips
+                    .iter()
+                    .map(|clip| ClipSnapshot {
+                        id: clip.id,
+                        start_sec: clip.start as f32,
+                        dur_sec: clip.duration() as f32,
+                        name: clip.name.to_string(),
+                    })
+                    .collect(),
+                params: track.settings.params,
+                order: track.settings.order.map(|device| device as u8),
+                device_enabled: track.settings.device_enabled,
+                gain: track.settings.gain,
+                reverb_send: track.settings.reverb_send,
+                delay_send: track.settings.delay_send,
+                enabled: track.settings.enabled,
+                mute: track.settings.mute,
+                solo: track.settings.solo,
+            })
+            .collect();
+
+        ProjectSnapshot {
+            bpm: self.project.bpm,
+            tracks,
+        }
+    }
+
     pub fn track_clips(&mut self, id: TrackId) -> Vec<ClipPreview> {
         self.drain_recording();
         self.slot(id)
             .ok()
             .into_iter()
-            .flat_map(|slot| &self.tracks[slot].as_ref().unwrap().clips)
+            .flat_map(|slot| &self.project.tracks[slot].as_ref().unwrap().clips)
             .map(|clip| ClipPreview {
                 id: clip.id,
                 start_sec: clip.start as f32,
@@ -494,7 +579,8 @@ impl Engine {
     }
 
     fn clip_duration(&self) -> f32 {
-        self.tracks
+        self.project
+            .tracks
             .iter()
             .flatten()
             .flat_map(|track| &track.clips)
@@ -503,8 +589,8 @@ impl Engine {
     }
 
     fn allocate_clip_id(&mut self) -> ClipId {
-        let id = ClipId(self.next_clip_id);
-        self.next_clip_id += 1;
+        let id = ClipId(self.project.next_clip_id);
+        self.project.next_clip_id += 1;
         id
     }
 
@@ -530,20 +616,20 @@ impl Engine {
 
     fn replace_clips(&mut self, slot: usize, clips: Vec<Clip>) -> Result<()> {
         if let Some(active) = &self.active {
-            let renderer = self.tracks[slot]
+            let renderer = self.project.tracks[slot]
                 .as_ref()
                 .unwrap()
                 .renderer(&clips, active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
-        self.tracks[slot].as_mut().unwrap().clips = clips;
+        self.project.tracks[slot].as_mut().unwrap().clips = clips;
         self.initial_seek = self.initial_seek.min(self.clip_duration());
         Ok(())
     }
 
     fn split_clip(&mut self, track: TrackId, id: ClipId, at_sec: f32) -> Result<()> {
         let slot = self.editable_clip_slot(track)?;
-        let clips = &self.tracks[slot].as_ref().unwrap().clips;
+        let clips = &self.project.tracks[slot].as_ref().unwrap().clips;
         let index = clips
             .iter()
             .position(|clip| clip.id == id)
@@ -559,7 +645,7 @@ impl Engine {
         right.range.start = split;
         right.start += offset / f64::from(clip.source.sample_rate);
         right.id = self.allocate_clip_id();
-        let clips = &mut self.tracks[slot].as_mut().unwrap().clips;
+        let clips = &mut self.project.tracks[slot].as_mut().unwrap().clips;
         clips[index].range.end = split;
         clips.insert(index + 1, right);
         Ok(())
@@ -572,6 +658,7 @@ impl Engine {
         }
         let target = self.editable_clip_slot(target)?;
         let (source, index) = self
+            .project
             .tracks
             .iter()
             .enumerate()
@@ -587,7 +674,7 @@ impl Engine {
         if self.capture_pending == Some(source) {
             return Err("Stop recording before editing this clip".into());
         }
-        let source_track = self.tracks[source].as_ref().unwrap();
+        let source_track = self.project.tracks[source].as_ref().unwrap();
         let mut source_clips = source_track.clips.clone();
         let mut moved = source_clips.remove(index);
         moved.start = f64::from(start_sec);
@@ -595,7 +682,7 @@ impl Engine {
             source_clips.insert(index, moved);
             return self.replace_clips(source, source_clips);
         }
-        let target_track = self.tracks[target].as_ref().unwrap();
+        let target_track = self.project.tracks[target].as_ref().unwrap();
         let mut target_clips = target_track.clips.clone();
         target_clips.push(moved);
         if let Some(active) = &self.active {
@@ -607,15 +694,15 @@ impl Engine {
                 (target, target_render),
             ]))?;
         }
-        self.tracks[source].as_mut().unwrap().clips = source_clips;
-        self.tracks[target].as_mut().unwrap().clips = target_clips;
+        self.project.tracks[source].as_mut().unwrap().clips = source_clips;
+        self.project.tracks[target].as_mut().unwrap().clips = target_clips;
         self.initial_seek = self.initial_seek.min(self.clip_duration());
         Ok(())
     }
 
     fn edit_clip(&mut self, id: TrackId, start: f32, end: f32, delete: bool) -> Result<()> {
         let slot = self.editable_clip_slot(id)?;
-        let track = self.tracks[slot].as_ref().unwrap();
+        let track = self.project.tracks[slot].as_ref().unwrap();
         let [clip] = track.clips.as_slice() else {
             return Err("Range edits require exactly one clip on the track".into());
         };
@@ -651,7 +738,7 @@ impl Engine {
 
     fn mixer(&self, sample_rate: u32) -> Mixer {
         let mut mixer = Mixer::empty(sample_rate);
-        for (slot, track) in self.tracks.iter().enumerate() {
+        for (slot, track) in self.project.tracks.iter().enumerate() {
             if let Some(track) = track {
                 mixer.tracks[slot] = Some(track.renderer(&track.clips, sample_rate));
             }
@@ -663,7 +750,8 @@ impl Engine {
         self.drain_recording();
         let sample_rate = self.active.as_ref().map_or_else(
             || {
-                self.tracks
+                self.project
+                    .tracks
                     .iter()
                     .flatten()
                     .find_map(|track| track.clips.first())
@@ -707,7 +795,7 @@ impl Engine {
                 };
                 match sample {
                     Capture::Sample(sample) => {
-                        if let Some(clip) = self.tracks[slot]
+                        if let Some(clip) = self.project.tracks[slot]
                             .as_mut()
                             .and_then(|track| track.clips.first_mut())
                         {
@@ -718,10 +806,10 @@ impl Engine {
                         }
                     }
                     Capture::Start(id) => {
-                        let track = self.tracks[slot].as_mut().unwrap();
+                        let track = self.project.tracks[slot].as_mut().unwrap();
                         debug_assert_eq!(track.id, id);
-                        let id = ClipId(self.next_clip_id);
-                        self.next_clip_id += 1;
+                        let id = ClipId(self.project.next_clip_id);
+                        self.project.next_clip_id += 1;
                         track.clips = vec![Clip::new(
                             id,
                             Beat {
@@ -942,7 +1030,7 @@ mod tests {
         let id = TrackId(0);
         let slot = engine.slot(id)?;
         let clip_id = engine.allocate_clip_id();
-        engine.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
+        engine.project.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
             clip_id,
             Beat {
                 samples: (0..5).map(|i| (i as f32 * 0.125, 0.0)).collect(),
@@ -960,7 +1048,7 @@ mod tests {
             Some((0.75, vec![0.125, 0.25, 0.375]))
         );
         assert_eq!(
-            engine.tracks[slot].as_ref().unwrap().clips[0]
+            engine.project.tracks[slot].as_ref().unwrap().clips[0]
                 .source
                 .samples
                 .len(),
@@ -1045,7 +1133,7 @@ mod tests {
         })?;
         let slot = engine.slot(id)?;
         let clip_id = engine.allocate_clip_id();
-        engine.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
+        engine.project.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
             clip_id,
             Beat {
                 samples: vec![(0.25, 0.75)],
@@ -1065,17 +1153,32 @@ mod tests {
         let mut engine = Engine::new();
         let id = TrackId(0);
         let slot = engine.slot(id)?;
-        let mut params = engine.tracks[slot].as_ref().unwrap().settings.params;
+        let mut params = engine.project.tracks[slot]
+            .as_ref()
+            .unwrap()
+            .settings
+            .params;
         params.hpf_hz = 135.0;
         engine.send_command(EngineCommand::SetTrackParams(id, params))?;
 
         engine.send_command(EngineCommand::SetTrackKind(id, TrackKind::Vocal))?;
-        let params = engine.tracks[slot].as_ref().unwrap().settings.params;
+        let params = engine.project.tracks[slot]
+            .as_ref()
+            .unwrap()
+            .settings
+            .params;
         assert!(!params.bypass);
         assert_eq!(params.hpf_hz, 135.0);
 
         engine.send_command(EngineCommand::SetTrackKind(id, TrackKind::Audio))?;
-        assert!(engine.tracks[slot].as_ref().unwrap().settings.params.bypass);
+        assert!(
+            engine.project.tracks[slot]
+                .as_ref()
+                .unwrap()
+                .settings
+                .params
+                .bypass
+        );
         Ok(())
     }
 
