@@ -1,11 +1,11 @@
 mod graph;
 mod wav;
 
-use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::{ops::Range, path::Path};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
@@ -14,7 +14,7 @@ use dsp::{is_valid_order, Device, SpectrumAnalyzer, DEFAULT_ORDER, SPECTRUM_FFT_
 use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings, SpectrumTap};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{
-    AuxBus, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
+    AuxBus, ClipId, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
     WaveformPeaks, MAX_TRACKS,
 };
 use wav::Beat;
@@ -32,14 +32,14 @@ pub struct Engine {
     input_monitoring: bool,
     active: Option<Active>,
     initial_seek: f32,
+    next_clip_id: u64,
 }
 
 struct Track {
     id: TrackId,
     name: String,
     kind: TrackKind,
-    clip: Option<Beat>,
-    trim: Option<std::ops::Range<usize>>,
+    clips: Vec<Clip>,
     settings: Settings,
 }
 
@@ -49,8 +49,7 @@ impl Track {
             id,
             name,
             kind,
-            clip: None,
-            trim: None,
+            clips: Vec::new(),
             settings: Settings {
                 params: match kind {
                     TrackKind::Audio => Settings::default().params,
@@ -61,22 +60,80 @@ impl Track {
         }
     }
 
-    fn clip_range(&self, clip: &Beat) -> std::ops::Range<usize> {
-        self.trim.clone().unwrap_or(0..clip.samples.len())
+    fn renderer(&self, clips: &[Clip], rate: u32) -> Box<RenderTrack> {
+        let mut track = RenderTrack::new(self.id, Vec::new(), self.settings, rate);
+        track.set_clips(render_clips(clips, rate));
+        Box::new(track)
+    }
+}
+
+#[derive(Clone)]
+struct Clip {
+    id: ClipId,
+    source: Arc<Beat>,
+    range: Range<usize>,
+    start: f64,
+    name: Arc<str>,
+}
+
+impl Clip {
+    fn new(id: ClipId, source: Beat, name: &str) -> Self {
+        Self {
+            id,
+            range: 0..source.samples.len(),
+            source: Arc::new(source),
+            start: 0.0,
+            name: name.into(),
+        }
     }
 
-    fn renderer(
-        &self,
-        clip: Option<&Beat>,
-        trim: Option<std::ops::Range<usize>>,
-        rate: u32,
-    ) -> Box<RenderTrack> {
-        let frames = clip.map_or_else(Vec::new, |clip| {
-            let range = trim.unwrap_or(0..clip.samples.len());
-            clip.at_rate(&clip.samples[range], rate)
-        });
-        Box::new(RenderTrack::new(self.id, frames, self.settings, rate))
+    fn duration(&self) -> f64 {
+        self.range.len() as f64 / f64::from(self.source.sample_rate)
     }
+}
+
+pub struct ClipPreview {
+    pub id: ClipId,
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub peaks: Vec<f32>,
+    pub name: String,
+}
+
+fn render_clips(clips: &[Clip], rate: u32) -> Vec<(usize, Vec<Frame>)> {
+    let mut groups: Vec<Clip> = Vec::new();
+    for clip in clips {
+        if let Some(previous) = groups.last_mut().filter(|previous| {
+            Arc::ptr_eq(&previous.source, &clip.source)
+                && previous.range.end == clip.range.start
+                && (previous.start + previous.duration() - clip.start).abs() < 1e-10
+        }) {
+            previous.range.end = clip.range.end;
+        } else {
+            groups.push(clip.clone());
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|clip| !clip.range.is_empty())
+        .map(|clip| {
+            let start = (clip.start * f64::from(rate)).round() as usize;
+            let frames = clip.source.at_rate(&clip.source.samples[clip.range], rate);
+            (start, frames)
+        })
+        .collect()
+}
+
+fn peaks(frames: &[Frame]) -> Vec<f32> {
+    frames
+        .chunks(frames.len().div_ceil(shared::MAX_WAVEFORM_PEAKS).max(1))
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|(l, r)| l.abs().max(r.abs()))
+                .fold(0.0, f32::max)
+        })
+        .collect()
 }
 
 struct Active {
@@ -115,6 +172,7 @@ impl Engine {
             input_monitoring: false,
             active: None,
             initial_seek: 0.0,
+            next_clip_id: 0,
         }
     }
 
@@ -151,8 +209,18 @@ impl Engine {
             EngineCommand::LoadClip(id, path) => self.load_clip(id, &path),
             EngineCommand::ClearClip(id) => {
                 let slot = self.editable_clip_slot(id)?;
-                self.replace_clip(slot, None, None)
+                self.replace_clips(slot, Vec::new())
             }
+            EngineCommand::SplitClip {
+                track,
+                clip,
+                at_sec,
+            } => self.split_clip(track, clip, at_sec),
+            EngineCommand::MoveClip {
+                clip,
+                target_track,
+                start_sec,
+            } => self.move_clip(clip, target_track, start_sec),
             EngineCommand::SetClipTrim(id, start, end) => self.edit_clip(id, start, end, false),
             EngineCommand::DeleteClipRange(id, start, end) => self.edit_clip(id, start, end, true),
             EngineCommand::Seek(seconds) => {
@@ -283,7 +351,7 @@ impl Engine {
             .ok_or("Track limit reached")?;
         let track = Track::new(id, name, kind);
         if let Some(active) = &self.active {
-            let renderer = track.renderer(None, None, active.sample_rate);
+            let renderer = track.renderer(&[], active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
         self.tracks[slot] = Some(track);
@@ -374,56 +442,81 @@ impl Engine {
         self.drain_recording();
         let slot = self.slot(id)?;
         let track = self.tracks[slot].as_ref().unwrap();
-        let clip = track
-            .clip
-            .as_ref()
-            .ok_or("Record or load a vocal take before analyzing")?;
-        let frames = &clip.samples[track.clip_range(clip)];
-        if frames.is_empty() {
+        let rate = track
+            .clips
+            .first()
+            .ok_or("Record or load a vocal take before analyzing")?
+            .source
+            .sample_rate;
+        let rendered = render_clips(&track.clips, rate);
+        let len = rendered
+            .iter()
+            .map(|(start, frames)| start + frames.len())
+            .max()
+            .unwrap_or(0);
+        if len == 0 {
             return Err("Record or load a vocal take before analyzing".into());
         }
-        let samples = frames
-            .iter()
-            .map(|(left, right)| (left + right) * 0.5)
-            .collect();
-        Ok((clip.sample_rate, samples))
+        let mut samples = vec![0.0; len];
+        for (start, frames) in rendered {
+            for (output, (left, right)) in samples[start..].iter_mut().zip(frames) {
+                *output += (left + right) * 0.5;
+            }
+        }
+        Ok((rate, samples))
     }
 
     pub fn load_beat(&mut self, path: &Path) -> Result<()> {
         self.load_clip(TrackId(0), path)
     }
 
-    pub fn clip_waveform(&mut self, id: TrackId) -> Option<(f32, Vec<f32>)> {
+    pub fn track_clips(&mut self, id: TrackId) -> Vec<ClipPreview> {
         self.drain_recording();
-        let track = self.tracks[self.slot(id).ok()?].as_ref()?;
-        let clip = track.clip.as_ref()?;
-        let frames = &clip.samples[track.clip_range(clip)];
-        let peaks = frames
-            .chunks(frames.len().div_ceil(shared::MAX_WAVEFORM_PEAKS).max(1))
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .map(|(left, right)| left.abs().max(right.abs()))
-                    .fold(0.0, f32::max)
+        self.slot(id)
+            .ok()
+            .into_iter()
+            .flat_map(|slot| &self.tracks[slot].as_ref().unwrap().clips)
+            .map(|clip| ClipPreview {
+                id: clip.id,
+                start_sec: clip.start as f32,
+                dur_sec: clip.duration() as f32,
+                peaks: peaks(&clip.source.samples[clip.range.clone()]),
+                name: clip.name.to_string(),
             })
-            .collect();
-        Some((frames.len() as f32 / clip.sample_rate as f32, peaks))
+            .collect()
+    }
+
+    pub fn clip_waveform(&mut self, id: TrackId) -> Option<(f32, Vec<f32>)> {
+        self.track_clips(id)
+            .into_iter()
+            .next()
+            .map(|clip| (clip.dur_sec, clip.peaks))
     }
 
     fn clip_duration(&self) -> f32 {
         self.tracks
             .iter()
             .flatten()
-            .filter_map(|track| {
-                let clip = track.clip.as_ref()?;
-                Some(track.clip_range(clip).len() as f32 / clip.sample_rate as f32)
-            })
+            .flat_map(|track| &track.clips)
+            .map(|clip| (clip.start + clip.duration()) as f32)
             .fold(0.0, f32::max)
+    }
+
+    fn allocate_clip_id(&mut self) -> ClipId {
+        let id = ClipId(self.next_clip_id);
+        self.next_clip_id += 1;
+        id
     }
 
     fn load_clip(&mut self, id: TrackId, path: &Path) -> Result<()> {
         let slot = self.editable_clip_slot(id)?;
-        self.replace_clip(slot, Some(Beat::read(path)?), None)
+        let source = Beat::read(path)?;
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let clip = Clip::new(self.allocate_clip_id(), source, &name);
+        self.replace_clips(slot, vec![clip])
     }
 
     fn editable_clip_slot(&mut self, id: TrackId) -> Result<usize> {
@@ -435,20 +528,87 @@ impl Engine {
         Ok(slot)
     }
 
-    fn replace_clip(
-        &mut self,
-        slot: usize,
-        clip: Option<Beat>,
-        trim: Option<std::ops::Range<usize>>,
-    ) -> Result<()> {
+    fn replace_clips(&mut self, slot: usize, clips: Vec<Clip>) -> Result<()> {
         if let Some(active) = &self.active {
-            let track = self.tracks[slot].as_ref().unwrap();
-            let renderer = track.renderer(clip.as_ref(), trim.clone(), active.sample_rate);
+            let renderer = self.tracks[slot]
+                .as_ref()
+                .unwrap()
+                .renderer(&clips, active.sample_rate);
             self.update(Control::Replace(slot, Some(renderer)))?;
         }
-        let track = self.tracks[slot].as_mut().unwrap();
-        track.clip = clip;
-        track.trim = trim;
+        self.tracks[slot].as_mut().unwrap().clips = clips;
+        self.initial_seek = self.initial_seek.min(self.clip_duration());
+        Ok(())
+    }
+
+    fn split_clip(&mut self, track: TrackId, id: ClipId, at_sec: f32) -> Result<()> {
+        let slot = self.editable_clip_slot(track)?;
+        let clips = &self.tracks[slot].as_ref().unwrap().clips;
+        let index = clips
+            .iter()
+            .position(|clip| clip.id == id)
+            .ok_or("Unknown clip")?;
+        let clip = &clips[index];
+        let offset =
+            ((f64::from(at_sec) - clip.start) * f64::from(clip.source.sample_rate)).round();
+        if !offset.is_finite() || offset <= 0.0 || offset >= clip.range.len() as f64 {
+            return Err("Split position must be inside the clip".into());
+        }
+        let mut right = clip.clone();
+        let split = right.range.start + offset as usize;
+        right.range.start = split;
+        right.start += offset / f64::from(clip.source.sample_rate);
+        right.id = self.allocate_clip_id();
+        let clips = &mut self.tracks[slot].as_mut().unwrap().clips;
+        clips[index].range.end = split;
+        clips.insert(index + 1, right);
+        Ok(())
+    }
+
+    fn move_clip(&mut self, id: ClipId, target: TrackId, start_sec: f32) -> Result<()> {
+        // Leave headroom for frame arithmetic on every supported device sample rate.
+        if !start_sec.is_finite() || !(0.0..=86_400.0).contains(&start_sec) {
+            return Err("Clip position must be between zero and 24 hours".into());
+        }
+        let target = self.editable_clip_slot(target)?;
+        let (source, index) = self
+            .tracks
+            .iter()
+            .enumerate()
+            .find_map(|(slot, track)| {
+                track
+                    .as_ref()?
+                    .clips
+                    .iter()
+                    .position(|clip| clip.id == id)
+                    .map(|index| (slot, index))
+            })
+            .ok_or("Unknown clip")?;
+        if self.capture_pending == Some(source) {
+            return Err("Stop recording before editing this clip".into());
+        }
+        let source_track = self.tracks[source].as_ref().unwrap();
+        let mut source_clips = source_track.clips.clone();
+        let mut moved = source_clips.remove(index);
+        moved.start = f64::from(start_sec);
+        if source == target {
+            source_clips.insert(index, moved);
+            return self.replace_clips(source, source_clips);
+        }
+        let target_track = self.tracks[target].as_ref().unwrap();
+        let mut target_clips = target_track.clips.clone();
+        target_clips.push(moved);
+        if let Some(active) = &self.active {
+            let rate = active.sample_rate;
+            let source_render = source_track.renderer(&source_clips, rate);
+            let target_render = target_track.renderer(&target_clips, rate);
+            self.update(Control::MoveClips([
+                (source, source_render),
+                (target, target_render),
+            ]))?;
+        }
+        self.tracks[source].as_mut().unwrap().clips = source_clips;
+        self.tracks[target].as_mut().unwrap().clips = target_clips;
         self.initial_seek = self.initial_seek.min(self.clip_duration());
         Ok(())
     }
@@ -456,47 +616,44 @@ impl Engine {
     fn edit_clip(&mut self, id: TrackId, start: f32, end: f32, delete: bool) -> Result<()> {
         let slot = self.editable_clip_slot(id)?;
         let track = self.tracks[slot].as_ref().unwrap();
-        let clip = track.clip.as_ref().ok_or("Track has no clip")?;
-        let visible = track.clip_range(clip);
+        let [clip] = track.clips.as_slice() else {
+            return Err("Range edits require exactly one clip on the track".into());
+        };
+        let mut clip = clip.clone();
+        let visible = clip.range.clone();
         if !start.is_finite() || !end.is_finite() || start >= end {
             return Err("Select a valid clip range".into());
         }
         let to_frame = |seconds: f32| {
-            ((f64::from(seconds) * f64::from(clip.sample_rate)).round() as usize).min(visible.len())
+            ((f64::from(seconds) * f64::from(clip.source.sample_rate)).round() as usize)
+                .min(visible.len())
         };
         let range = visible.start + to_frame(start)..visible.start + to_frame(end);
         if range.is_empty() {
             return Err("Select a nonempty clip range".into());
         }
         if delete {
-            let mut samples = clip.samples.clone();
+            let mut samples = clip.source.samples.clone();
             samples.drain(range.clone());
-            let trim = visible.start..visible.end - range.len();
-            if trim.is_empty() {
-                return self.replace_clip(slot, None, None);
+            clip.range.end -= range.len();
+            if clip.range.is_empty() {
+                return self.replace_clips(slot, Vec::new());
             }
-            let clip = Beat {
+            clip.source = Arc::new(Beat {
                 samples,
-                sample_rate: clip.sample_rate,
-            };
-            return self.replace_clip(slot, Some(clip), Some(trim));
+                sample_rate: clip.source.sample_rate,
+            });
+        } else {
+            clip.range = range;
         }
-
-        if let Some(active) = &self.active {
-            let renderer = track.renderer(Some(clip), Some(range.clone()), active.sample_rate);
-            self.update(Control::Replace(slot, Some(renderer)))?;
-        }
-        self.tracks[slot].as_mut().unwrap().trim = Some(range);
-        self.initial_seek = self.initial_seek.min(self.clip_duration());
-        Ok(())
+        self.replace_clips(slot, vec![clip])
     }
 
     fn mixer(&self, sample_rate: u32) -> Mixer {
         let mut mixer = Mixer::empty(sample_rate);
         for (slot, track) in self.tracks.iter().enumerate() {
             if let Some(track) = track {
-                mixer.tracks[slot] =
-                    Some(track.renderer(track.clip.as_ref(), track.trim.clone(), sample_rate));
+                mixer.tracks[slot] = Some(track.renderer(&track.clips, sample_rate));
             }
         }
         mixer
@@ -509,8 +666,8 @@ impl Engine {
                 self.tracks
                     .iter()
                     .flatten()
-                    .find_map(|track| track.clip.as_ref())
-                    .map_or(OFFLINE_RATE, |clip| clip.sample_rate)
+                    .find_map(|track| track.clips.first())
+                    .map_or(OFFLINE_RATE, |clip| clip.source.sample_rate)
             },
             |active| active.sample_rate,
         );
@@ -552,19 +709,27 @@ impl Engine {
                     Capture::Sample(sample) => {
                         if let Some(clip) = self.tracks[slot]
                             .as_mut()
-                            .and_then(|track| track.clip.as_mut())
+                            .and_then(|track| track.clips.first_mut())
                         {
-                            clip.samples.push((sample, sample));
+                            if let Some(source) = Arc::get_mut(&mut clip.source) {
+                                source.samples.push((sample, sample));
+                                clip.range.end += 1;
+                            }
                         }
                     }
                     Capture::Start(id) => {
                         let track = self.tracks[slot].as_mut().unwrap();
                         debug_assert_eq!(track.id, id);
-                        track.trim = None;
-                        track.clip = Some(Beat {
-                            samples: Vec::new(),
-                            sample_rate: active.sample_rate,
-                        });
+                        let id = ClipId(self.next_clip_id);
+                        self.next_clip_id += 1;
+                        track.clips = vec![Clip::new(
+                            id,
+                            Beat {
+                                samples: Vec::new(),
+                                sample_rate: active.sample_rate,
+                            },
+                            "Recording",
+                        )];
                         self.recording_truncated = false;
                     }
                     Capture::Stop => self.capture_pending = None,
@@ -614,7 +779,7 @@ impl Engine {
         let sample_rate = config.sample_rate.0;
         let capacity = sample_rate as usize * MAX_RECORD_SECONDS;
         let (control, commands) = RingBuffer::new(64);
-        let (retired, reclaim) = RingBuffer::new(65);
+        let (retired, reclaim) = RingBuffer::new(129);
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
         let (recorded, take) = RingBuffer::new(capacity + 64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
@@ -776,10 +941,15 @@ mod tests {
         let mut engine = Engine::new();
         let id = TrackId(0);
         let slot = engine.slot(id)?;
-        engine.tracks[slot].as_mut().unwrap().clip = Some(Beat {
-            samples: (0..5).map(|i| (i as f32 * 0.125, 0.0)).collect(),
-            sample_rate: 4,
-        });
+        let clip_id = engine.allocate_clip_id();
+        engine.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
+            clip_id,
+            Beat {
+                samples: (0..5).map(|i| (i as f32 * 0.125, 0.0)).collect(),
+                sample_rate: 4,
+            },
+            "Test",
+        )];
 
         engine.send_command(EngineCommand::Seek(1.0))?;
         assert_eq!(engine.meter_snapshot().playhead_sec, 1.0);
@@ -790,12 +960,8 @@ mod tests {
             Some((0.75, vec![0.125, 0.25, 0.375]))
         );
         assert_eq!(
-            engine.tracks[slot]
-                .as_ref()
-                .unwrap()
-                .clip
-                .as_ref()
-                .unwrap()
+            engine.tracks[slot].as_ref().unwrap().clips[0]
+                .source
                 .samples
                 .len(),
             5
@@ -812,6 +978,63 @@ mod tests {
     }
 
     #[test]
+    fn split_and_move_preserve_sources_and_mix_on_target_tracks() -> Result<()> {
+        let mut engine = Engine::new();
+        let source = TrackId(0);
+        let target = TrackId(2);
+        engine.add_track(target, "Target".into(), TrackKind::Audio)?;
+        let clip = engine.allocate_clip_id();
+        let slot = engine.slot(source)?;
+        engine.replace_clips(
+            slot,
+            vec![Clip::new(
+                clip,
+                Beat {
+                    samples: vec![(0.125, 0.125), (0.25, 0.25), (0.5, 0.5), (0.625, 0.625)],
+                    sample_rate: 48_000,
+                },
+                "Ramp",
+            )],
+        )?;
+        fn render(engine: &Engine, rate: u32) -> Vec<Frame> {
+            let mut mixer = engine.mixer(rate);
+            (0..mixer.len())
+                .map(|frame| mixer.frame(frame, None, false))
+                .collect()
+        }
+        let frames = render(&engine, 44_100);
+        assert!(engine.split_clip(source, clip, 0.0).is_err());
+        engine.split_clip(source, clip, 2.0 / 48_000.0)?;
+        assert_eq!(render(&engine, 44_100), frames);
+        let clips = engine.track_clips(source);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].id, clip);
+        assert_eq!(clips[1].start_sec, 2.0 / 48_000.0);
+        let right = clips[1].id;
+
+        assert!(engine.move_clip(right, TrackId(99), 0.0).is_err());
+        assert_eq!(engine.track_clips(source).len(), 2);
+        engine.move_clip(right, source, 1.0 / 48_000.0)?;
+        assert_eq!(
+            render(&engine, 48_000),
+            [(0.125, 0.125), (0.75, 0.75), (0.625, 0.625)]
+        );
+
+        engine.send_command(EngineCommand::SetTrackGainDb(target, -6.0206))?;
+        engine.move_clip(right, target, 4.0 / 48_000.0)?;
+        assert_eq!(engine.track_clips(source).len(), 1);
+        assert_eq!(engine.track_clips(target)[0].id, right);
+        let frames = render(&engine, 48_000);
+        assert_eq!(
+            &frames[..4],
+            &[(0.125, 0.125), (0.25, 0.25), (0.0, 0.0), (0.0, 0.0)]
+        );
+        assert_eq!(frames.len(), 6);
+        assert!((frames[4].0 - 0.25).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
     fn analysis_uses_requested_track_id() -> Result<()> {
         let mut engine = Engine::new();
         let id = TrackId(42);
@@ -821,10 +1044,15 @@ mod tests {
             kind: TrackKind::Vocal,
         })?;
         let slot = engine.slot(id)?;
-        engine.tracks[slot].as_mut().unwrap().clip = Some(Beat {
-            samples: vec![(0.25, 0.75)],
-            sample_rate: 48_000,
-        });
+        let clip_id = engine.allocate_clip_id();
+        engine.tracks[slot].as_mut().unwrap().clips = vec![Clip::new(
+            clip_id,
+            Beat {
+                samples: vec![(0.25, 0.75)],
+                sample_rate: 48_000,
+            },
+            "Test",
+        )];
 
         assert_eq!(engine.analysis_input(id)?, (48_000, vec![0.5]));
         assert!(engine.analysis_input(TrackId(1)).is_err());

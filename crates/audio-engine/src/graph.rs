@@ -15,6 +15,7 @@ pub(crate) enum Control {
     InputMonitoring(bool),
     StopRecord,
     Replace(usize, Option<Box<RenderTrack>>),
+    MoveClips([(usize, Box<RenderTrack>); 2]),
     Settings(usize, Settings),
 }
 
@@ -61,6 +62,7 @@ pub(crate) struct RenderTrack {
     id: TrackId,
     pub(crate) frames: Vec<Frame>,
     pub(crate) frame_len: usize,
+    clips: Vec<(usize, Vec<Frame>)>,
     pub(crate) settings: Settings,
     pub(crate) chain: VocalChain,
     meter: TrackMeter,
@@ -78,6 +80,7 @@ impl RenderTrack {
         Self {
             id,
             frame_len: frames.len(),
+            clips: Vec::new(),
             frames,
             settings,
             chain,
@@ -89,6 +92,31 @@ impl RenderTrack {
                 ..TrackMeter::default()
             },
         }
+    }
+    pub(crate) fn set_clips(&mut self, clips: Vec<(usize, Vec<Frame>)>) {
+        self.frame_len = clips
+            .iter()
+            .map(|(start, frames)| start + frames.len())
+            .max()
+            .unwrap_or(0);
+        self.clips = clips;
+    }
+
+    fn frame_at(&self, index: usize) -> Frame {
+        if let Some(frame) = self.frames.get(index) {
+            return *frame;
+        }
+        let mut frame = (0.0, 0.0);
+        for (start, frames) in &self.clips {
+            if let Some(sample) = index
+                .checked_sub(*start)
+                .and_then(|offset| frames.get(offset))
+            {
+                frame.0 += sample.0;
+                frame.1 += sample.1;
+            }
+        }
+        frame
     }
 }
 
@@ -159,7 +187,7 @@ impl Mixer {
                 continue;
             }
             let (left, right) = if index < track.frame_len {
-                track.frames[index]
+                track.frame_at(index)
             } else {
                 (0.0, 0.0)
             };
@@ -386,6 +414,14 @@ impl Graph {
                     if let Some(old) = std::mem::replace(&mut self.tracks.tracks[slot], next) {
                         self.waveform.clear_track(old.id);
                         let _ = self.retired.push(old);
+                    }
+                }
+                Control::MoveClips(tracks) => {
+                    for (slot, next) in tracks {
+                        if let Some(old) = self.tracks.tracks[slot].replace(next) {
+                            self.waveform.clear_track(old.id);
+                            let _ = self.retired.push(old);
+                        }
                     }
                 }
                 Control::Settings(slot, settings) => {
