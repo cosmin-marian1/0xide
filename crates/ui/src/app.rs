@@ -288,7 +288,7 @@ pub struct OxideApp {
     ai_prompt: String,
     ai_explanation: String,
     ai_busy: bool,
-    ai_rx: Option<Receiver<Result<AiEngineerResponse, AiError>>>,
+    ai_rx: Option<Receiver<(usize, Result<AiEngineerResponse, AiError>)>>,
     status_line: String,
     smoothed_meters: MeterSnapshot,
     tap_times: Vec<Instant>,
@@ -518,7 +518,7 @@ impl OxideApp {
                     explanation: format!("Fallback offline aplicat pe analiza reală ({err})."),
                 }),
             };
-            let _ = tx.send(result);
+            let _ = tx.send((sel_idx, result));
         });
     }
 
@@ -526,15 +526,19 @@ impl OxideApp {
         let Some(rx) = &self.ai_rx else {
             return;
         };
-        if let Ok(result) = rx.try_recv() {
+        if let Ok((target_idx, result)) = rx.try_recv() {
             self.ai_busy = false;
             self.ai_rx = None;
             match result {
                 Ok(resp) => {
-                    *self.current_params_mut() = resp.suggested_params;
-                    self.push_vocal_params();
-                    self.ai_explanation = resp.explanation;
-                    self.status_line = "Parametrii AI au fost aplicați".to_owned();
+                    if let Some(track) = self.tracks.get_mut(target_idx) {
+                        track.params = resp.suggested_params;
+                        self.push_track_params(target_idx);
+                        self.ai_explanation = resp.explanation;
+                        self.status_line = "Parametrii AI au fost aplicați".to_owned();
+                    } else {
+                        self.status_line = "Pista țintă pentru AI nu mai există.".to_owned();
+                    }
                 }
                 Err(err) => {
                     self.ai_explanation = format!("Eroare AI: {err}");
@@ -3022,6 +3026,38 @@ mod tests {
         app.selected_track = 2;
         app.trigger_ai_mix();
         assert!(app.status_line.contains("spy-stop"));
+    }
+
+    #[test]
+    fn poll_ai_result_applies_to_original_target_track_after_selection_change() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.tracks.push(TrackView::new(3, "Track 3 (Lead)"));
+        let original_track_0_params = app.tracks[0].params;
+        let original_track_2_params = app.tracks[2].params;
+
+        let mut suggested = podcast_preset();
+        AiMixer::sanitize_params(&mut suggested);
+        assert_ne!(suggested, original_track_2_params);
+
+        let (tx, rx) = mpsc::channel();
+        app.ai_busy = true;
+        app.ai_rx = Some(rx);
+        app.selected_track = 0; // utilizatorul schimbă selecția în timpul cererii AI pentru pista 2
+
+        tx.send((
+            2,
+            Ok(AiEngineerResponse {
+                suggested_params: suggested,
+                explanation: "test".to_owned(),
+            }),
+        ))
+        .unwrap();
+
+        app.poll_ai_result();
+
+        assert!(!app.ai_busy);
+        assert_eq!(app.tracks[2].params, suggested);
+        assert_eq!(app.tracks[0].params, original_track_0_params);
     }
 
     #[test]
