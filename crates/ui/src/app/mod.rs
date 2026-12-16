@@ -618,4 +618,16 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn snap_mode_quantizes_positions_to_bar_beat_subdivisions() {
+        use super::state::SnapMode;
+        // At 120 BPM: 1 beat = 0.5s, 1 bar = 2.0s, 1/8 = 0.25s, 1/16 = 0.125s
+        assert!((SnapMode::Off.snap_sec(1.37, 120.0) - 1.37).abs() < 1e-5);
+        assert!((SnapMode::Bar.snap_sec(1.37, 120.0) - 2.0).abs() < 1e-5);
+        assert!((SnapMode::Beat.snap_sec(1.37, 120.0) - 1.5).abs() < 1e-5);
+        assert!((SnapMode::Eighth.snap_sec(1.37, 120.0) - 1.25).abs() < 1e-5);
+        assert!((SnapMode::Sixteenth.snap_sec(1.37, 120.0) - 1.375).abs() < 1e-5);
+        assert_eq!(SnapMode::Beat.snap_sec(-0.4, 120.0), 0.0);
+    }
 }

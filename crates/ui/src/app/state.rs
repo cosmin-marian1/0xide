@@ -151,6 +151,54 @@ impl EngineBridge for MockEngineBridge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapMode {
+    Off,
+    Bar,
+    Beat,
+    Eighth,
+    Sixteenth,
+}
+
+impl SnapMode {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Bar,
+        Self::Beat,
+        Self::Eighth,
+        Self::Sixteenth,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Bar => "Bar",
+            Self::Beat => "Beat",
+            Self::Eighth => "1/8",
+            Self::Sixteenth => "1/16",
+        }
+    }
+
+    pub(super) fn step_sec(self, bpm: f32) -> Option<f32> {
+        let beat_sec = 60.0 / bpm.clamp(40.0, 240.0);
+        match self {
+            Self::Off => None,
+            Self::Bar => Some(beat_sec * 4.0),
+            Self::Beat => Some(beat_sec),
+            Self::Eighth => Some(beat_sec * 0.5),
+            Self::Sixteenth => Some(beat_sec * 0.25),
+        }
+    }
+
+    pub(super) fn snap_sec(self, sec: f32, bpm: f32) -> f32 {
+        let clamped = sec.max(0.0);
+        match self.step_sec(bpm) {
+            Some(step) if step > 0.0 => (clamped / step).round() * step,
+            _ => clamped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BottomMode {
     Chain,
     Mixer,
@@ -289,6 +337,7 @@ pub struct OxideApp {
     pub(super) tracks: Vec<TrackView>,
     pub(super) selected_track: usize,
     pub(super) timeline_zoom: f32,
+    pub(super) snap_mode: SnapMode,
     pub(super) sidebar_open: bool,
     pub(super) ai_drawer_open: bool,
     pub(super) rack_open: bool,
@@ -329,6 +378,7 @@ impl OxideApp {
             ],
             selected_track: 1,
             timeline_zoom: 1.0,
+            snap_mode: SnapMode::Beat,
             sidebar_open: false,
             ai_drawer_open: false,
             rack_open: true,

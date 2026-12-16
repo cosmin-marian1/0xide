@@ -4,7 +4,7 @@ use shared::{EngineCommand, MeterSnapshot, TrackId, TrackKind, MAX_TRACKS};
 use crate::theme;
 
 use super::mixer::{render_stereo_meter, track_meter_peaks};
-use super::state::{track_kind_label, DraggingClip, OxideApp, TrackView, UiClip};
+use super::state::{track_kind_label, DraggingClip, OxideApp, SnapMode, TrackView, UiClip};
 
 impl OxideApp {
     pub(super) fn split_clip_at_playhead(&mut self, at_sec: f32) -> bool {
@@ -184,6 +184,16 @@ impl OxideApp {
                     .monospace()
                     .color(theme::TEXT_SECONDARY),
             );
+            ui.separator();
+            ui.label(RichText::new("Snap").small().color(theme::TEXT_SECONDARY));
+            egui::ComboBox::from_id_salt("playlist_snap_mode")
+                .width(64.0)
+                .selected_text(self.snap_mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in SnapMode::ALL {
+                        ui.selectable_value(&mut self.snap_mode, mode, mode.label());
+                    }
+                });
             ui.separator();
             let has_sel = self
                 .clip_selection
@@ -521,6 +531,8 @@ impl OxideApp {
                                                 track,
                                                 meters.playhead_sec,
                                                 self.timeline_zoom,
+                                                self.bpm,
+                                                self.snap_mode,
                                                 meters.is_recording
                                                     && track.kind == TrackKind::Vocal
                                                     && idx == self.selected_track,
@@ -566,9 +578,15 @@ impl OxideApp {
                                         timeline_x_range,
                                         ui.input(|i| i.pointer.interact_pos()),
                                     ) {
-                                        drag.current_start_sec =
+                                        let raw_start =
                                             ((pos.x - x0) / px_per_sec - drag.grab_offset_sec)
                                                 .max(0.0);
+                                        let bypass_snap = ui.input(|i| i.modifiers.alt);
+                                        drag.current_start_sec = if bypass_snap {
+                                            raw_start
+                                        } else {
+                                            self.snap_mode.snap_sec(raw_start, self.bpm)
+                                        };
                                         if let Some((hit_idx, _)) = lane_rects
                                             .iter()
                                             .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
@@ -733,12 +751,15 @@ fn paint_clip_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_timeline_lane(
     ui: &Ui,
     rect: Rect,
     track: &TrackView,
     _playhead_sec: f32,
     zoom: f32,
+    bpm: f32,
+    snap_mode: SnapMode,
     is_recording_here: bool,
     dragging_clip_id: Option<u64>,
 ) {
@@ -758,6 +779,32 @@ fn paint_timeline_lane(
         egui::StrokeKind::Inside,
     );
 
+    let px_per_sec = 48.0 * zoom;
+    let beat_sec = 60.0 / bpm.clamp(40.0, 240.0);
+    let sub_step = snap_mode.step_sec(bpm).unwrap_or(beat_sec);
+    let sub_px = sub_step * px_per_sec;
+    if sub_px >= 6.0 {
+        let mut t = sub_step;
+        while rect.left() + t * px_per_sec < rect.right() {
+            let x = rect.left() + t * px_per_sec;
+            let beat_idx = (t / beat_sec).round();
+            let is_beat = ((t / beat_sec) - beat_idx).abs() < 1e-3;
+            let is_bar = is_beat && (beat_idx as i32) % 4 == 0;
+            let (width, alpha) = if is_bar {
+                (1.2_f32, 0.45)
+            } else if is_beat {
+                (1.0_f32, 0.22)
+            } else {
+                (0.75_f32, 0.10)
+            };
+            painter.line_segment(
+                [Pos2::new(x, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0)],
+                Stroke::new(width, theme::BORDER_SUBTLE.gamma_multiply(alpha)),
+            );
+            t += sub_step;
+        }
+    }
+
     let mid_y = rect.center().y;
     painter.line_segment(
         [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
@@ -771,7 +818,6 @@ fn paint_timeline_lane(
     } else {
         theme::TEXT_SECONDARY
     };
-    let px_per_sec = 48.0 * zoom;
 
     if !is_recording_here && !track.clips.is_empty() {
         for clip in &track.clips {
