@@ -1,0 +1,671 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use ai_mixer::{AiError, AiMixer};
+use audio_engine::SPECTRUM_BINS;
+use egui::{CornerRadius, Frame, Stroke};
+use shared::{
+    AiEngineerResponse, AuxBus, EngineCommand, MeterSnapshot, Provider, TrackId, TrackKind,
+    VocalChainParams, WaveformPeaks, MAX_TRACKS,
+};
+
+use crate::browser::FileBrowser;
+use crate::theme;
+
+#[derive(Debug, Clone)]
+pub struct UiClip {
+    pub id: u64,
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub peaks: Vec<f32>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DraggingClip {
+    pub(super) clip_id: u64,
+    pub(super) source_track_idx: usize,
+    pub(super) grab_offset_sec: f32,
+    pub(super) current_track_idx: usize,
+    pub(super) current_start_sec: f32,
+}
+
+pub trait EngineBridge {
+    fn send(&mut self, cmd: EngineCommand) -> Result<(), String>;
+    fn meters(&mut self) -> MeterSnapshot;
+    fn live_waveform(&mut self) -> Option<WaveformPeaks> {
+        None
+    }
+    fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String>;
+    fn live_spectrum(&mut self) -> [f32; SPECTRUM_BINS] {
+        [0.0; SPECTRUM_BINS]
+    }
+    fn clip_waveform(&mut self, _track: TrackId) -> Option<(f32, Vec<f32>)> {
+        None
+    }
+    fn split_clip(&mut self, _track: TrackId, _clip_id: u64, _at_sec: f32) -> Result<(), String> {
+        Ok(())
+    }
+    fn move_clip(
+        &mut self,
+        _clip_id: u64,
+        _target_track: TrackId,
+        _start_sec: f32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn track_clips(&mut self, _track: TrackId) -> Option<Vec<UiClip>> {
+        None
+    }
+}
+
+#[derive(Default)]
+pub struct MockEngineBridge {
+    is_playing: bool,
+    is_recording: bool,
+    playhead_sec: f32,
+    beat_gain_db: f32,
+    vocal_gain_db: f32,
+}
+
+impl EngineBridge for MockEngineBridge {
+    fn send(&mut self, cmd: EngineCommand) -> Result<(), String> {
+        match cmd {
+            EngineCommand::Play => self.is_playing = true,
+            EngineCommand::Stop => {
+                self.is_playing = false;
+                self.is_recording = false;
+                self.playhead_sec = 0.0;
+            }
+            EngineCommand::StartRecord | EngineCommand::StartTrackRecord(_) => {
+                self.is_playing = true;
+                self.is_recording = true;
+            }
+            EngineCommand::StopRecord => self.is_recording = false,
+            EngineCommand::SetBeatGainDb(db) => self.beat_gain_db = db,
+            EngineCommand::SetVocalGainDb(db) => self.vocal_gain_db = db,
+            EngineCommand::LoadBeat(_)
+            | EngineCommand::UpdateVocalParams(_)
+            | EngineCommand::ExportWav(_)
+            | EngineCommand::AddTrack { .. }
+            | EngineCommand::RemoveTrack(_)
+            | EngineCommand::LoadClip(_, _)
+            | EngineCommand::SetTrackEnabled(_, _)
+            | EngineCommand::SetTrackGainDb(_, _)
+            | EngineCommand::SetTrackMute(_, _)
+            | EngineCommand::SetTrackSolo(_, _)
+            | EngineCommand::SetTrackParams(_, _)
+            | EngineCommand::SetTrackOrder(_, _)
+            | EngineCommand::SetTrackDeviceEnabled(_, _)
+            | EngineCommand::SetTrackKind(_, _)
+            | EngineCommand::SetInputMonitoring(_)
+            | EngineCommand::SetTrackSend(_, _, _)
+            | EngineCommand::Seek(_)
+            | EngineCommand::ClearClip(_)
+            | EngineCommand::SetClipTrim(_, _, _)
+            | EngineCommand::DeleteClipRange(_, _, _)
+            | EngineCommand::SplitClip { .. }
+            | EngineCommand::MoveClip { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn meters(&mut self) -> MeterSnapshot {
+        if self.is_playing {
+            self.playhead_sec += 1.0 / 30.0;
+        }
+        let base = if self.is_playing { 0.45 } else { 0.0 };
+        let beat_scale = db_to_lin(self.beat_gain_db).min(1.0);
+        let vocal_scale = db_to_lin(self.vocal_gain_db).min(1.0);
+        MeterSnapshot {
+            vocal_peak_l: (base * 0.85 * vocal_scale).clamp(0.0, 1.0),
+            vocal_peak_r: (base * 0.82 * vocal_scale).clamp(0.0, 1.0),
+            beat_peak_l: (base * beat_scale).clamp(0.0, 1.0),
+            beat_peak_r: (base * 0.96 * beat_scale).clamp(0.0, 1.0),
+            comp_gr_db: if self.is_playing { -3.2 } else { 0.0 },
+            playhead_sec: self.playhead_sec,
+            is_playing: self.is_playing,
+            is_recording: self.is_recording,
+            ..MeterSnapshot::default()
+        }
+    }
+
+    fn analysis_input(&mut self, _track: TrackId) -> Result<(u32, Vec<f32>), String> {
+        let sr = 48_000u32;
+        let len = sr as usize;
+        let mut buf = Vec::with_capacity(len);
+        for i in 0..len {
+            let t = i as f32 / sr as f32;
+            let s = 0.2 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.08 * (std::f32::consts::TAU * 3_000.0 * t).sin();
+            buf.push(s);
+        }
+        Ok((sr, buf))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BottomMode {
+    Chain,
+    Mixer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChainDevice {
+    Hpf,
+    Gate,
+    Eq,
+    DeEsser,
+    Comp,
+    Sat,
+    Limiter,
+}
+
+impl ChainDevice {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Hpf => "HPF",
+            Self::Gate => "Gate",
+            Self::Eq => "EQ 6-Band",
+            Self::DeEsser => "De-Esser",
+            Self::Comp => "Compressor",
+            Self::Sat => "Saturation",
+            Self::Limiter => "Limiter",
+        }
+    }
+
+    pub(super) fn is_reorderable(self) -> bool {
+        !matches!(self, Self::Sat | Self::Limiter)
+    }
+
+    pub(super) fn mask_index(self) -> usize {
+        match self {
+            Self::Hpf => 0,
+            Self::Gate => 1,
+            Self::Eq => 2,
+            Self::DeEsser => 3,
+            Self::Comp => 4,
+            Self::Sat => 5,
+            Self::Limiter => 6,
+        }
+    }
+}
+
+pub(super) fn track_kind_label(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Audio => "AUD",
+        TrackKind::Vocal => "VOC",
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TrackView {
+    pub(super) id: usize,
+    pub(super) name: String,
+    pub(super) kind: TrackKind,
+    pub(super) enabled: bool,
+    pub(super) gain_db: f32,
+    pub(super) muted: bool,
+    pub(super) solo: bool,
+    pub(super) reverb_send: f32,
+    pub(super) delay_send: f32,
+    pub(super) clip_path: Option<PathBuf>,
+    pub(super) clip_dur_sec: f32,
+    pub(super) waveform: Vec<f32>,
+    pub(super) clips: Vec<UiClip>,
+    pub(super) params: VocalChainParams,
+    pub(super) chain_order: [ChainDevice; 5],
+    pub(super) active_plugins: Vec<ChainDevice>,
+}
+
+impl TrackView {
+    pub(super) fn new(id: usize, name: impl Into<String>) -> Self {
+        let kind = if id == 2 {
+            TrackKind::Vocal
+        } else {
+            TrackKind::Audio
+        };
+        Self {
+            id,
+            name: name.into(),
+            kind,
+            enabled: true,
+            gain_db: 0.0,
+            muted: false,
+            solo: false,
+            reverb_send: 0.0,
+            delay_send: 0.0,
+            clip_path: None,
+            clip_dur_sec: 0.0,
+            waveform: Vec::new(),
+            clips: Vec::new(),
+            params: if id == 2 { dsp::vocal() } else { dsp::neutral() },
+            chain_order: [
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+            ],
+            active_plugins: vec![
+                ChainDevice::Hpf,
+                ChainDevice::Gate,
+                ChainDevice::Eq,
+                ChainDevice::DeEsser,
+                ChainDevice::Comp,
+                ChainDevice::Sat,
+                ChainDevice::Limiter,
+            ],
+        }
+    }
+}
+
+pub struct OxideApp {
+    pub(super) engine: Box<dyn EngineBridge>,
+    pub(super) bpm: f32,
+    pub(super) input_monitoring: bool,
+    pub(super) export_path: String,
+    pub(super) tracks: Vec<TrackView>,
+    pub(super) selected_track: usize,
+    pub(super) timeline_zoom: f32,
+    pub(super) sidebar_open: bool,
+    pub(super) ai_drawer_open: bool,
+    pub(super) rack_open: bool,
+    pub(super) bottom_mode: BottomMode,
+    pub(super) selected_device: (TrackId, ChainDevice),
+    pub(super) open_plugin_windows: Vec<(TrackId, ChainDevice)>,
+    pub(super) browser: FileBrowser,
+    pub(super) selected_eq_band: usize,
+    pub(super) provider: Provider,
+    pub(super) model: String,
+    pub(super) base_url: String,
+    pub(super) ai_prompt: String,
+    pub(super) ai_explanation: String,
+    pub(super) ai_busy: bool,
+    pub(super) ai_rx: Option<Receiver<(usize, Result<AiEngineerResponse, AiError>)>>,
+    pub(super) status_line: String,
+    pub(super) smoothed_meters: MeterSnapshot,
+    pub(super) tap_times: Vec<Instant>,
+    pub(super) renaming_track: Option<usize>,
+    pub(super) rename_buf: String,
+    pub(super) spectrum_history: VecDeque<[f32; SPECTRUM_BINS]>,
+    pub(super) clip_selection: Option<(usize, f32, f32)>,
+    pub(super) drag_anchor: Option<(usize, f32)>,
+    pub(super) next_local_clip_id: u64,
+    pub(super) dragging_clip: Option<DraggingClip>,
+}
+
+impl OxideApp {
+    pub fn new(engine: Box<dyn EngineBridge>) -> Self {
+        let mut app = Self {
+            engine,
+            bpm: 128.0,
+            input_monitoring: false,
+            export_path: "export_mix.wav".to_owned(),
+            tracks: vec![
+                TrackView::new(1, "Track 1 (Beat)"),
+                TrackView::new(2, "Track 2 (Vocal)"),
+            ],
+            selected_track: 1,
+            timeline_zoom: 1.0,
+            sidebar_open: false,
+            ai_drawer_open: false,
+            rack_open: true,
+            bottom_mode: BottomMode::Chain,
+            selected_device: (TrackId(1), ChainDevice::Eq),
+            open_plugin_windows: Vec::new(),
+            browser: FileBrowser::default(),
+            selected_eq_band: 0,
+            provider: Provider::Ollama,
+            model: "llama3.2".to_owned(),
+            base_url: String::new(),
+            ai_prompt: "pop curat, voce clară în față".to_owned(),
+            ai_explanation: "Apasă Analyze & Mix pentru o propunere de lanț vocal.".to_owned(),
+            ai_busy: false,
+            ai_rx: None,
+            status_line: "Pregătit — Space: Play/Stop · R: Rec · M/S/B: Mute/Solo/Bypass".to_owned(),
+            smoothed_meters: MeterSnapshot::default(),
+            tap_times: Vec::new(),
+            renaming_track: None,
+            rename_buf: String::new(),
+            spectrum_history: VecDeque::with_capacity(40),
+            clip_selection: None,
+            drag_anchor: None,
+            next_local_clip_id: 1,
+            dragging_clip: None,
+        };
+        app.push_vocal_params();
+        app
+    }
+
+    pub(super) fn send_engine(&mut self, cmd: EngineCommand, ok_status: Option<String>) {
+        match self.engine.send(cmd) {
+            Ok(()) => {
+                if let Some(msg) = ok_status {
+                    self.status_line = msg;
+                }
+            }
+            Err(err) => {
+                self.status_line = format!("Eroare engine: {err}");
+            }
+        }
+    }
+
+    pub(super) fn current_params(&self) -> VocalChainParams {
+        self.tracks
+            .get(self.selected_track)
+            .map(|t| t.params)
+            .unwrap_or_else(dsp::neutral)
+    }
+
+    pub(super) fn current_params_mut(&mut self) -> &mut VocalChainParams {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        &mut self.tracks[idx].params
+    }
+
+    pub(super) fn push_track_params(&mut self, idx: usize) {
+        let Some(track) = self.tracks.get_mut(idx) else {
+            return;
+        };
+        let mut p = track.params;
+        AiMixer::sanitize_params(&mut p);
+        track.params = p;
+        self.send_engine(EngineCommand::SetTrackParams(TrackId(idx as u32), p), None);
+        if idx == 1 {
+            self.send_engine(EngineCommand::UpdateVocalParams(p), None);
+        }
+    }
+
+    pub(super) fn push_vocal_params(&mut self) {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        self.push_track_params(idx);
+    }
+
+    pub(super) fn set_track_send(&mut self, idx: usize, bus: AuxBus, level: f32) {
+        let clamped = level.clamp(0.0, 1.0);
+        if let Some(track) = self.tracks.get_mut(idx) {
+            match bus {
+                AuxBus::Reverb => track.reverb_send = clamped,
+                AuxBus::Delay => track.delay_send = clamped,
+            }
+            self.send_engine(
+                EngineCommand::SetTrackSend(TrackId(idx as u32), bus, clamped),
+                None,
+            );
+        }
+    }
+
+    pub(super) fn sync_track_gains(&mut self) {
+        let cmds: Vec<EngineCommand> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(idx, t)| {
+                let tid = TrackId(idx as u32);
+                [
+                    EngineCommand::SetTrackGainDb(tid, t.gain_db),
+                    EngineCommand::SetTrackMute(tid, t.muted),
+                    EngineCommand::SetTrackSolo(tid, t.solo),
+                ]
+            })
+            .collect();
+        for cmd in cmds {
+            self.send_engine(cmd, None);
+        }
+    }
+
+    pub(super) fn load_wav_into_track(&mut self, track_idx: usize, path: PathBuf) {
+        let (dur_sec, peaks) = sample_wav_preview(&path);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.clip_path = Some(path.clone());
+            track.clip_dur_sec = dur_sec;
+            track.waveform = peaks.clone();
+            if dur_sec > 0.0 {
+                let id = self.next_local_clip_id;
+                self.next_local_clip_id += 1;
+                track.clips = vec![UiClip {
+                    id,
+                    start_sec: 0.0,
+                    dur_sec,
+                    peaks,
+                    name: name.clone(),
+                }];
+            } else {
+                track.clips.clear();
+            }
+        }
+        if track_idx == 0 {
+            self.send_engine(
+                EngineCommand::LoadBeat(path),
+                Some(format!("Beat încărcat pe Track 1: {name}")),
+            );
+        } else {
+            self.send_engine(
+                EngineCommand::LoadClip(TrackId(track_idx as u32), path),
+                Some(format!("Clip încărcat pe Track {}: {name}", track_idx + 1)),
+            );
+        }
+        if self
+            .tracks
+            .get(track_idx)
+            .is_some_and(|t| t.waveform.is_empty() || t.clips.is_empty())
+        {
+            self.refresh_track_waveform(track_idx);
+        }
+    }
+
+    pub(super) fn smooth_meters(&mut self, raw: MeterSnapshot) -> (MeterSnapshot, bool) {
+        let mut s = raw;
+        let mut active = false;
+        let mut step = |prev: f32, target: f32| -> f32 {
+            let next = smooth_meter_val(prev, target);
+            if next > 0.002 {
+                active = true;
+            }
+            next
+        };
+        s.beat_peak_l = step(self.smoothed_meters.beat_peak_l, raw.beat_peak_l);
+        s.beat_peak_r = step(self.smoothed_meters.beat_peak_r, raw.beat_peak_r);
+        s.vocal_peak_l = step(self.smoothed_meters.vocal_peak_l, raw.vocal_peak_l);
+        s.vocal_peak_r = step(self.smoothed_meters.vocal_peak_r, raw.vocal_peak_r);
+        for i in 0..MAX_TRACKS {
+            s.tracks[i].peak_l = step(self.smoothed_meters.tracks[i].peak_l, raw.tracks[i].peak_l);
+            s.tracks[i].peak_r = step(self.smoothed_meters.tracks[i].peak_r, raw.tracks[i].peak_r);
+        }
+        self.smoothed_meters = s;
+        (s, active)
+    }
+
+    pub(super) fn refresh_track_waveform(&mut self, idx: usize) {
+        let tid = TrackId(idx as u32);
+        if let Some(clips) = self.engine.track_clips(tid) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.clip_dur_sec = clips
+                    .iter()
+                    .map(|c| c.start_sec + c.dur_sec)
+                    .fold(0.0_f32, f32::max);
+                track.clips = clips;
+                if let Some(first) = track.clips.first() {
+                    track.waveform = first.peaks.clone();
+                } else {
+                    track.waveform.clear();
+                    track.clip_path = None;
+                }
+            }
+            return;
+        }
+        if let Some((dur, peaks)) = self.engine.clip_waveform(tid) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.clip_dur_sec = dur;
+                track.waveform = peaks.clone();
+                let name = track
+                    .clip_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| track.name.clone());
+                let id = self.next_local_clip_id;
+                self.next_local_clip_id += 1;
+                track.clips = vec![UiClip {
+                    id,
+                    start_sec: 0.0,
+                    dur_sec: dur,
+                    peaks,
+                    name,
+                }];
+            }
+        } else if let Some(track) = self.tracks.get_mut(idx) {
+            track.clip_dur_sec = 0.0;
+            track.waveform.clear();
+            track.clips.clear();
+            track.clip_path = None;
+        }
+    }
+
+}
+
+pub(super) fn panel_frame() -> Frame {
+    Frame::new()
+        .fill(theme::BG_PANEL)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(10))
+        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM))
+}
+
+
+pub(super) fn sample_wav_preview(path: &PathBuf) -> (f32, Vec<f32>) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return (0.0, Vec::new());
+    };
+    parse_wav_preview(&bytes)
+}
+
+pub(super) fn parse_wav_preview(bytes: &[u8]) -> (f32, Vec<f32>) {
+    if bytes.len() <= 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return (0.0, Vec::new());
+    }
+    let mut audio_format = 1u16;
+    let mut channels = 1u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 16u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && body_end >= body_start + 16 {
+            audio_format = u16::from_le_bytes([bytes[body_start], bytes[body_start + 1]]);
+            channels = u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]).max(1);
+            sample_rate = u32::from_le_bytes([
+                bytes[body_start + 4],
+                bytes[body_start + 5],
+                bytes[body_start + 6],
+                bytes[body_start + 7],
+            ]);
+            bits_per_sample = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+        } else if id == b"data" {
+            data_slice = Some(&bytes[body_start..body_end]);
+            break;
+        }
+        pos = body_end + (size & 1);
+    }
+
+    let Some(pcm) = data_slice else {
+        return (0.0, Vec::new());
+    };
+    let bytes_per_sample = (bits_per_sample / 8) as usize;
+    if sample_rate == 0 || bytes_per_sample == 0 || pcm.len() < bytes_per_sample {
+        return (0.0, Vec::new());
+    }
+    let total_samples = pcm.len() / bytes_per_sample;
+    let total_frames = total_samples / channels as usize;
+    if total_frames == 0 {
+        return (0.0, Vec::new());
+    }
+    let dur_sec = total_frames as f32 / sample_rate as f32;
+    let bars = ((dur_sec * 16.0) as usize).clamp(64, 2048);
+    let samples_per_bar = (total_samples / bars).max(1);
+    let mut peaks = Vec::with_capacity(bars);
+    for b in 0..bars {
+        let s_start = b * samples_per_bar;
+        if s_start >= total_samples {
+            break;
+        }
+        let s_end = ((b + 1) * samples_per_bar).min(total_samples);
+        let mut max_val = 0.0_f32;
+        for s_idx in s_start..s_end {
+            let o = s_idx * bytes_per_sample;
+            let sample = match (audio_format, bits_per_sample) {
+                (1, 16) => i16::from_le_bytes([pcm[o], pcm[o + 1]]) as f32 / 32768.0,
+                (1, 24) => {
+                    let v = ((pcm[o] as i32)
+                        | ((pcm[o + 1] as i32) << 8)
+                        | ((pcm[o + 2] as i8 as i32) << 16)) as f32;
+                    v / 8_388_608.0
+                }
+                (1, 32) => {
+                    i32::from_le_bytes([pcm[o], pcm[o + 1], pcm[o + 2], pcm[o + 3]]) as f32
+                        / 2_147_483_648.0
+                }
+                (3, 32) => f32::from_le_bytes([pcm[o], pcm[o + 1], pcm[o + 2], pcm[o + 3]]),
+                _ => 0.0,
+            };
+            max_val = max_val.max(sample.abs());
+        }
+        peaks.push(max_val.clamp(0.04, 1.0));
+    }
+    (dur_sec, peaks)
+}
+
+
+pub(super) fn podcast_preset() -> VocalChainParams {
+    let mut p = dsp::vocal();
+    p.hpf_hz = 85.0;
+    p.gate_thresh_db = -46.0;
+    p.comp_thresh_db = -20.0;
+    p.comp_ratio = 3.0;
+    p.comp_makeup_db = 3.5;
+    p.sat_drive = 0.08;
+    p.sat_mix = 0.15;
+    p.limiter_ceiling_db = -1.0;
+    AiMixer::sanitize_params(&mut p);
+    p
+}
+
+pub(super) fn smooth_meter_val(prev: f32, target: f32) -> f32 {
+    let target = target.clamp(0.0, 1.0);
+    let next = if target >= prev {
+        prev + (target - prev) * 0.65
+    } else {
+        prev * 0.84 + target * 0.16
+    };
+    if next < 0.001 {
+        0.0
+    } else {
+        next
+    }
+}
+
+
+pub(super) fn db_to_lin(db: f32) -> f32 {
+    if db <= -90.0 {
+        0.0
+    } else {
+        10.0_f32.powf(db / 20.0)
+    }
+}
+

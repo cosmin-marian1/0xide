@@ -1,0 +1,421 @@
+mod ai;
+mod mixer;
+mod playlist;
+mod rack;
+mod shortcuts;
+mod state;
+mod transport;
+
+pub use state::{EngineBridge, MockEngineBridge, OxideApp, UiClip};
+
+use std::path::PathBuf;
+
+use egui::{Align, Frame, Layout, RichText, Stroke};
+use shared::TrackKind;
+
+use crate::theme;
+
+
+impl eframe::App for OxideApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_ai_result();
+        let raw_meters = self.engine.meters();
+        let (meters, meters_active) = self.smooth_meters(raw_meters);
+        if meters.is_playing || meters.is_recording {
+            let spec = self.engine.live_spectrum();
+            self.spectrum_history.push_front(spec);
+            if self.spectrum_history.len() > 40 {
+                self.spectrum_history.pop_back();
+            }
+        }
+        self.handle_shortcuts(ctx, meters);
+
+        // Pull live recording waveform from engine (#3 / C3)
+        if let Some(live) = self.engine.live_waveform() {
+            let tid = live.track.0 as usize;
+            if let Some(track) = self.tracks.get_mut(tid) {
+                let count = live.len.min(live.peaks.len());
+                track.waveform.clear();
+                track.waveform.extend_from_slice(&live.peaks[..count]);
+                if live.sample_rate > 0 {
+                    track.clip_dur_sec = live.frame_count as f32 / live.sample_rate as f32;
+                }
+            }
+        } else if meters.is_recording {
+            let idx = self.selected_track;
+            if let Some(track) = self
+                .tracks
+                .get_mut(idx)
+                .filter(|t| t.kind == TrackKind::Vocal)
+            {
+                let peak = meters.vocal_peak_l.max(meters.vocal_peak_r).clamp(0.02, 1.0);
+                track.waveform.push(peak);
+                if track.waveform.len() > 2048 {
+                    track.waveform.remove(0);
+                }
+            }
+        }
+
+        // Handle OS drag & drop WAV files onto selected track
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        for path in dropped {
+            self.load_wav_into_track(self.selected_track, path);
+        }
+
+        // Auto-collapse sidebar under 1024px
+        if ctx.screen_rect().width() < 1024.0 {
+            self.sidebar_open = false;
+        }
+
+        egui::TopBottomPanel::top("transport_bar")
+            .frame(
+                Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+            )
+            .show(ctx, |ui| {
+                self.render_transport(ui, meters);
+            });
+
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 4))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&self.status_line)
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    if meters.recording_truncated {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("⚠ Recording truncated (buffer plin)")
+                                .small()
+                                .strong()
+                                .color(theme::METER_HOT),
+                        );
+                    }
+                    if !self.rack_open {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("▲ Show Rack / Mixer").clicked() {
+                                self.rack_open = true;
+                            }
+                        });
+                    }
+                });
+            });
+
+        if self.rack_open {
+            egui::TopBottomPanel::bottom("rack_dock")
+                .resizable(true)
+                .default_height(210.0)
+                .min_height(150.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(10))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    self.render_bottom_rack(ui, meters);
+                });
+        }
+
+        if self.sidebar_open {
+            let mut chosen_audio = None;
+            let mut open = self.sidebar_open;
+            egui::SidePanel::left("file_browser")
+                .resizable(true)
+                .default_width(250.0)
+                .min_width(190.0)
+                .max_width(320.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(10))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    chosen_audio = self.browser.ui(ui, &mut open);
+                });
+            self.sidebar_open = open;
+            if let Some(path) = chosen_audio {
+                self.load_wav_into_track(self.selected_track, path);
+            }
+        }
+
+        if self.ai_drawer_open {
+            egui::SidePanel::right("ai_engineer_panel")
+                .default_width(290.0)
+                .min_width(250.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(12))
+                        .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM)),
+                )
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.render_ai_panel(ui);
+                    });
+                });
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(theme::BG_CANVAS)
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show(ctx, |ui| {
+                self.render_playlist(ui, meters);
+            });
+
+        self.render_plugin_popups(ctx);
+
+        if meters.is_playing || meters.is_recording || self.ai_busy || meters_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use ai_mixer::AiMixer;
+    use shared::{AiEngineerResponse, AuxBus, EngineCommand, MeterSnapshot, TrackId};
+    use super::state::{parse_wav_preview, podcast_preset, smooth_meter_val, ChainDevice, TrackView};
+    use super::transport::format_bar_beat;
+
+    fn make_wav(audio_format: u16, channels: u16, sample_rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(44 + data.len());
+        let byte_rate = sample_rate * channels as u32 * (bits as u32 / 8);
+        let block_align = channels * (bits / 8);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&audio_format.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn wav_preview_short_header_returns_empty() {
+        let (dur, peaks) = parse_wav_preview(&[0u8; 44]);
+        assert_eq!(dur, 0.0);
+        assert!(peaks.is_empty());
+    }
+
+    #[test]
+    fn wav_preview_24bit_pcm() {
+        // 48000 samples @ 48kHz mono = 1.0s, amplitude 0.5
+        let val: i32 = 4_194_304; // 0.5 * 2^23
+        let mut data = Vec::with_capacity(48000 * 3);
+        for _ in 0..48000 {
+            data.push((val & 0xFF) as u8);
+            data.push(((val >> 8) & 0xFF) as u8);
+            data.push(((val >> 16) & 0xFF) as u8);
+        }
+        let wav = make_wav(1, 1, 48000, 24, &data);
+        let (dur, peaks) = parse_wav_preview(&wav);
+        assert!((dur - 1.0).abs() < 0.01);
+        assert!(!peaks.is_empty());
+        assert!((peaks[0] - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn wav_preview_32bit_float() {
+        let mut data = Vec::with_capacity(48000 * 4);
+        for _ in 0..48000 {
+            data.extend_from_slice(&0.75_f32.to_le_bytes());
+        }
+        let wav = make_wav(3, 1, 48000, 32, &data);
+        let (dur, peaks) = parse_wav_preview(&wav);
+        assert!((dur - 1.0).abs() < 0.01);
+        assert!(!peaks.is_empty());
+        assert!((peaks[0] - 0.75).abs() < 0.02);
+    }
+
+    #[test]
+    fn meter_smoothing_attacks_fast_and_releases_smoothly() {
+        let risen = smooth_meter_val(0.0, 1.0);
+        assert!(risen > 0.6);
+        let decayed = smooth_meter_val(1.0, 0.0);
+        assert!(decayed > 0.7 && decayed < 0.9);
+    }
+
+    #[test]
+    fn bar_beat_formatting_matches_bpm() {
+        assert_eq!(format_bar_beat(0.0, 120.0), "01:1.1");
+        assert_eq!(format_bar_beat(2.0, 120.0), "02:1.1");
+    }
+
+    struct SpyEngine {
+        sent: Vec<EngineCommand>,
+        last_analysis_track: Option<TrackId>,
+    }
+
+    impl SpyEngine {
+        fn new() -> Self {
+            Self {
+                sent: Vec::new(),
+                last_analysis_track: None,
+            }
+        }
+    }
+
+    impl EngineBridge for SpyEngine {
+        fn send(&mut self, cmd: EngineCommand) -> Result<(), String> {
+            self.sent.push(cmd);
+            Ok(())
+        }
+        fn meters(&mut self) -> MeterSnapshot {
+            MeterSnapshot::default()
+        }
+        fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String> {
+            self.last_analysis_track = Some(track);
+            Err("spy-stop".to_owned())
+        }
+    }
+
+    #[test]
+    fn plugin_popup_keys_isolate_tracks() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.open_plugin_popup(TrackId(0), ChainDevice::Eq);
+        app.open_plugin_popup(TrackId(1), ChainDevice::Eq);
+        assert_eq!(app.open_plugin_windows.len(), 2);
+        assert!(app.open_plugin_windows.contains(&(TrackId(0), ChainDevice::Eq)));
+        assert!(app.open_plugin_windows.contains(&(TrackId(1), ChainDevice::Eq)));
+    }
+
+    #[test]
+    fn trigger_ai_mix_passes_selected_track_id() {
+        let spy = SpyEngine::new();
+        let mut app = OxideApp::new(Box::new(spy));
+        app.tracks.push(TrackView::new(3, "Track 3 (Lead)"));
+        app.selected_track = 2;
+        app.trigger_ai_mix();
+        assert!(app.status_line.contains("spy-stop"));
+    }
+
+    #[test]
+    fn poll_ai_result_applies_to_original_target_track_after_selection_change() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.tracks.push(TrackView::new(3, "Track 3 (Lead)"));
+        let original_track_0_params = app.tracks[0].params;
+        let original_track_2_params = app.tracks[2].params;
+
+        let mut suggested = podcast_preset();
+        AiMixer::sanitize_params(&mut suggested);
+        assert_ne!(suggested, original_track_2_params);
+
+        let (tx, rx) = mpsc::channel();
+        app.ai_busy = true;
+        app.ai_rx = Some(rx);
+        app.selected_track = 0; // utilizatorul schimbă selecția în timpul cererii AI pentru pista 2
+
+        tx.send((
+            2,
+            Ok(AiEngineerResponse {
+                suggested_params: suggested,
+                explanation: "test".to_owned(),
+            }),
+        ))
+        .unwrap();
+
+        app.poll_ai_result();
+
+        assert!(!app.ai_busy);
+        assert_eq!(app.tracks[2].params, suggested);
+        assert_eq!(app.tracks[0].params, original_track_0_params);
+    }
+
+    #[test]
+    fn toggle_record_requires_vocal_track() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.selected_track = 0; // Beat (Audio)
+        app.toggle_record(false);
+        assert!(app.status_line.contains("VOC"));
+
+        app.selected_track = 1; // Vocal
+        app.toggle_record(false);
+        assert!(app.status_line.contains("Înregistrare activă"));
+    }
+
+    #[test]
+    fn podcast_preset_is_within_safe_bounds() {
+        let p = podcast_preset();
+        let mut clamped = p;
+        AiMixer::sanitize_params(&mut clamped);
+        assert_eq!(p, clamped);
+    }
+
+    #[test]
+    fn set_track_send_clamps_values() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.set_track_send(1, AuxBus::Reverb, 1.5);
+        app.set_track_send(1, AuxBus::Delay, -0.2);
+        assert_eq!(app.tracks[1].reverb_send, 1.0);
+        assert_eq!(app.tracks[1].delay_send, 0.0);
+    }
+
+    #[test]
+    fn split_clip_at_playhead_creates_two_adjacent_clips() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.selected_track = 0;
+        app.tracks[0].clips.push(UiClip {
+            id: 42,
+            start_sec: 1.0,
+            dur_sec: 4.0,
+            peaks: vec![0.2, 0.4, 0.6, 0.8],
+            name: "beat.mp3".to_owned(),
+        });
+        assert!(app.split_clip_at_playhead(3.0));
+        assert_eq!(app.tracks[0].clips.len(), 2);
+        assert!((app.tracks[0].clips[0].start_sec - 1.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[0].dur_sec - 2.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[1].start_sec - 3.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[1].dur_sec - 2.0).abs() < 1e-4);
+        assert_ne!(app.tracks[0].clips[0].id, app.tracks[0].clips[1].id);
+    }
+
+    #[test]
+    fn move_clip_transfers_between_tracks_and_updates_start_sec() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.tracks[0].clips.push(UiClip {
+            id: 7,
+            start_sec: 0.0,
+            dur_sec: 3.0,
+            peaks: vec![0.5; 4],
+            name: "clip.mp3".to_owned(),
+        });
+        assert!(app.move_clip_to_track(7, 0, 1, 5.5));
+        assert!(app.tracks[0].clips.is_empty());
+        assert_eq!(app.tracks[1].clips.len(), 1);
+        assert_eq!(app.tracks[1].clips[0].id, 7);
+        assert!((app.tracks[1].clips[0].start_sec - 5.5).abs() < 1e-4);
+    }
+}
