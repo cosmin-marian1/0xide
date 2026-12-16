@@ -18,6 +18,24 @@ use shared::{
 use crate::browser::FileBrowser;
 use crate::theme;
 
+#[derive(Debug, Clone)]
+pub struct UiClip {
+    pub id: u64,
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub peaks: Vec<f32>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DraggingClip {
+    clip_id: u64,
+    source_track_idx: usize,
+    grab_offset_sec: f32,
+    current_track_idx: usize,
+    current_start_sec: f32,
+}
+
 pub trait EngineBridge {
     fn send(&mut self, cmd: EngineCommand) -> Result<(), String>;
     fn meters(&mut self) -> MeterSnapshot;
@@ -29,6 +47,20 @@ pub trait EngineBridge {
         [0.0; SPECTRUM_BINS]
     }
     fn clip_waveform(&mut self, _track: TrackId) -> Option<(f32, Vec<f32>)> {
+        None
+    }
+    fn split_clip(&mut self, _track: TrackId, _clip_id: u64, _at_sec: f32) -> Result<(), String> {
+        Ok(())
+    }
+    fn move_clip(
+        &mut self,
+        _clip_id: u64,
+        _target_track: TrackId,
+        _start_sec: f32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn track_clips(&mut self, _track: TrackId) -> Option<Vec<UiClip>> {
         None
     }
 }
@@ -184,6 +216,7 @@ struct TrackView {
     clip_path: Option<PathBuf>,
     clip_dur_sec: f32,
     waveform: Vec<f32>,
+    clips: Vec<UiClip>,
     params: VocalChainParams,
     chain_order: [ChainDevice; 5],
     active_plugins: Vec<ChainDevice>,
@@ -209,6 +242,7 @@ impl TrackView {
             clip_path: None,
             clip_dur_sec: 0.0,
             waveform: Vec::new(),
+            clips: Vec::new(),
             params: if id == 2 { dsp::vocal() } else { dsp::neutral() },
             chain_order: [
                 ChainDevice::Hpf,
@@ -261,6 +295,8 @@ pub struct OxideApp {
     spectrum_history: VecDeque<[f32; SPECTRUM_BINS]>,
     clip_selection: Option<(usize, f32, f32)>,
     drag_anchor: Option<(usize, f32)>,
+    next_local_clip_id: u64,
+    dragging_clip: Option<DraggingClip>,
 }
 
 impl OxideApp {
@@ -299,6 +335,8 @@ impl OxideApp {
             spectrum_history: VecDeque::with_capacity(40),
             clip_selection: None,
             drag_anchor: None,
+            next_local_clip_id: 1,
+            dragging_clip: None,
         };
         app.push_vocal_params();
         app
@@ -382,15 +420,28 @@ impl OxideApp {
 
     fn load_wav_into_track(&mut self, track_idx: usize, path: PathBuf) {
         let (dur_sec, peaks) = sample_wav_preview(&path);
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.clip_path = Some(path.clone());
-            track.clip_dur_sec = dur_sec;
-            track.waveform = peaks;
-        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.display().to_string());
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.clip_path = Some(path.clone());
+            track.clip_dur_sec = dur_sec;
+            track.waveform = peaks.clone();
+            if dur_sec > 0.0 {
+                let id = self.next_local_clip_id;
+                self.next_local_clip_id += 1;
+                track.clips = vec![UiClip {
+                    id,
+                    start_sec: 0.0,
+                    dur_sec,
+                    peaks,
+                    name: name.clone(),
+                }];
+            } else {
+                track.clips.clear();
+            }
+        }
         if track_idx == 0 {
             self.send_engine(
                 EngineCommand::LoadBeat(path),
@@ -402,7 +453,11 @@ impl OxideApp {
                 Some(format!("Clip încărcat pe Track {}: {name}", track_idx + 1)),
             );
         }
-        if self.tracks.get(track_idx).is_some_and(|t| t.waveform.is_empty()) {
+        if self
+            .tracks
+            .get(track_idx)
+            .is_some_and(|t| t.waveform.is_empty() || t.clips.is_empty())
+        {
             self.refresh_track_waveform(track_idx);
         }
     }
@@ -575,16 +630,148 @@ impl OxideApp {
 
     fn refresh_track_waveform(&mut self, idx: usize) {
         let tid = TrackId(idx as u32);
+        if let Some(clips) = self.engine.track_clips(tid) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.clip_dur_sec = clips
+                    .iter()
+                    .map(|c| c.start_sec + c.dur_sec)
+                    .fold(0.0_f32, f32::max);
+                track.clips = clips;
+                if let Some(first) = track.clips.first() {
+                    track.waveform = first.peaks.clone();
+                } else {
+                    track.waveform.clear();
+                    track.clip_path = None;
+                }
+            }
+            return;
+        }
         if let Some((dur, peaks)) = self.engine.clip_waveform(tid) {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.clip_dur_sec = dur;
-                track.waveform = peaks;
+                track.waveform = peaks.clone();
+                let name = track
+                    .clip_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| track.name.clone());
+                let id = self.next_local_clip_id;
+                self.next_local_clip_id += 1;
+                track.clips = vec![UiClip {
+                    id,
+                    start_sec: 0.0,
+                    dur_sec: dur,
+                    peaks,
+                    name,
+                }];
             }
         } else if let Some(track) = self.tracks.get_mut(idx) {
             track.clip_dur_sec = 0.0;
             track.waveform.clear();
+            track.clips.clear();
             track.clip_path = None;
         }
+    }
+
+    fn split_clip_at_playhead(&mut self, at_sec: f32) -> bool {
+        let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
+        let Some(clip_pos) = self.tracks.get(idx).and_then(|t| {
+            t.clips
+                .iter()
+                .position(|c| at_sec > c.start_sec + 0.02 && at_sec < c.start_sec + c.dur_sec - 0.02)
+        }) else {
+            return false;
+        };
+        let clip_id = self.tracks[idx].clips[clip_pos].id;
+        let tid = TrackId(idx as u32);
+        if let Err(err) = self.engine.split_clip(tid, clip_id, at_sec) {
+            self.status_line = format!("Split eșuat: {err}");
+            return false;
+        }
+        if let Some(clips) = self.engine.track_clips(tid) {
+            self.tracks[idx].clips = clips;
+        } else {
+            let orig = self.tracks[idx].clips.remove(clip_pos);
+            let left_dur = (at_sec - orig.start_sec).max(0.01);
+            let right_dur = (orig.dur_sec - left_dur).max(0.01);
+            let frac = (left_dur / orig.dur_sec.max(0.001)).clamp(0.0, 1.0);
+            let split_idx = ((orig.peaks.len() as f32 * frac).round() as usize)
+                .min(orig.peaks.len());
+            let left_peaks = orig.peaks[..split_idx].to_vec();
+            let right_peaks = orig.peaks[split_idx..].to_vec();
+            let right_id = self.next_local_clip_id;
+            self.next_local_clip_id += 1;
+            self.tracks[idx].clips.insert(
+                clip_pos,
+                UiClip {
+                    id: orig.id,
+                    start_sec: orig.start_sec,
+                    dur_sec: left_dur,
+                    peaks: left_peaks,
+                    name: orig.name.clone(),
+                },
+            );
+            self.tracks[idx].clips.insert(
+                clip_pos + 1,
+                UiClip {
+                    id: right_id,
+                    start_sec: at_sec,
+                    dur_sec: right_dur,
+                    peaks: right_peaks,
+                    name: orig.name,
+                },
+            );
+        }
+        self.status_line = format!("Split clip la {at_sec:.2}s");
+        true
+    }
+
+    fn move_clip_to_track(
+        &mut self,
+        clip_id: u64,
+        source_idx: usize,
+        target_idx: usize,
+        start_sec: f32,
+    ) -> bool {
+        let clamped_start = start_sec.max(0.0);
+        if source_idx >= self.tracks.len() || target_idx >= self.tracks.len() {
+            return false;
+        }
+        let target_tid = TrackId(target_idx as u32);
+        if let Err(err) = self.engine.move_clip(clip_id, target_tid, clamped_start) {
+            self.status_line = format!("Mutare clip eșuată: {err}");
+            return false;
+        }
+        let synced_src = self.engine.track_clips(TrackId(source_idx as u32));
+        let synced_dst = self.engine.track_clips(target_tid);
+        if let (Some(src_clips), Some(dst_clips)) = (synced_src, synced_dst) {
+            self.tracks[source_idx].clips = src_clips;
+            self.tracks[target_idx].clips = dst_clips;
+        } else {
+            let Some(pos) = self.tracks[source_idx]
+                .clips
+                .iter()
+                .position(|c| c.id == clip_id)
+            else {
+                return false;
+            };
+            let mut clip = self.tracks[source_idx].clips.remove(pos);
+            clip.start_sec = clamped_start;
+            self.tracks[target_idx].clips.push(clip);
+        }
+        for i in [source_idx, target_idx] {
+            self.tracks[i].clip_dur_sec = self.tracks[i]
+                .clips
+                .iter()
+                .map(|c| c.start_sec + c.dur_sec)
+                .fold(0.0_f32, f32::max);
+        }
+        self.status_line = format!(
+            "Clip mutat pe Track {} la {clamped_start:.2}s",
+            target_idx + 1
+        );
+        true
     }
 
     fn delete_selected_range(&mut self) {
@@ -888,6 +1075,19 @@ impl OxideApp {
             {
                 self.delete_selected_range();
             }
+            let can_split = self.tracks.get(self.selected_track).is_some_and(|t| {
+                t.clips.iter().any(|c| {
+                    meters.playhead_sec > c.start_sec + 0.02
+                        && meters.playhead_sec < c.start_sec + c.dur_sec - 0.02
+                })
+            });
+            if ui
+                .add_enabled(can_split, egui::Button::new("✂ Split").small())
+                .on_hover_text("Împarte clipul la linia verde (playhead) în 2 bucăți")
+                .clicked()
+            {
+                self.split_clip_at_playhead(meters.playhead_sec);
+            }
             if ui
                 .add_enabled(has_sel, egui::Button::new("◫ Trim Sel").small())
                 .on_hover_text("Păstrează doar selecția curentă (trim)")
@@ -895,10 +1095,9 @@ impl OxideApp {
             {
                 self.trim_selected_range();
             }
-            let has_clip = self
-                .tracks
-                .get(self.selected_track)
-                .is_some_and(|t| !t.waveform.is_empty() || t.clip_path.is_some());
+            let has_clip = self.tracks.get(self.selected_track).is_some_and(|t| {
+                !t.clips.is_empty() || !t.waveform.is_empty() || t.clip_path.is_some()
+            });
             if ui
                 .add_enabled(has_clip, egui::Button::new("✕ Clear").small())
                 .on_hover_text("Șterge clipul de pe track-ul selectat")
@@ -908,7 +1107,7 @@ impl OxideApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("Click: seek · Drag: selectează · Del: taie")
+                    RichText::new("Click: seek · Split: taie la playhead · Drag clip: mută liber")
                         .small()
                         .color(theme::TEXT_SECONDARY),
                 );
@@ -922,12 +1121,20 @@ impl OxideApp {
         let mut toggled_kind: Option<(TrackId, TrackKind)> = None;
         let mut timeline_x_range: Option<(f32, f32)> = None;
         let mut timeline_y_range: Option<(f32, f32)> = None;
+        let mut lane_rects: Vec<(usize, Rect)> = Vec::with_capacity(self.tracks.len());
         let track_count = self.tracks.len();
         let px_per_sec = 48.0 * self.timeline_zoom;
         let max_clip_dur = self
             .tracks
             .iter()
-            .map(|t| t.clip_dur_sec)
+            .map(|t| {
+                let clips_end = t
+                    .clips
+                    .iter()
+                    .map(|c| c.start_sec + c.dur_sec)
+                    .fold(0.0_f32, f32::max);
+                t.clip_dur_sec.max(clips_end)
+            })
             .fold(0.0_f32, f32::max);
         let timeline_dur_sec = max_clip_dur.max(meters.playhead_sec + 10.0).max(30.0);
         const TRACK_HEADER_W: f32 = 340.0;
@@ -1141,11 +1348,27 @@ impl OxideApp {
                                                 if let Some(pos) = lane_resp.interact_pointer_pos() {
                                                     let t = ((pos.x - rect.left()) / px_per_sec)
                                                         .max(0.0);
-                                                    self.drag_anchor = Some((idx, t));
-                                                    self.clip_selection = Some((idx, t, t));
+                                                    if let Some(hit) = track.clips.iter().find(|c| {
+                                                        t >= c.start_sec
+                                                            && t <= c.start_sec + c.dur_sec
+                                                    }) {
+                                                        self.dragging_clip = Some(DraggingClip {
+                                                            clip_id: hit.id,
+                                                            source_track_idx: idx,
+                                                            grab_offset_sec: (t - hit.start_sec)
+                                                                .max(0.0),
+                                                            current_track_idx: idx,
+                                                            current_start_sec: hit.start_sec,
+                                                        });
+                                                        self.clip_selection = None;
+                                                        self.drag_anchor = None;
+                                                    } else {
+                                                        self.drag_anchor = Some((idx, t));
+                                                        self.clip_selection = Some((idx, t, t));
+                                                    }
                                                 }
                                             }
-                                            if lane_resp.dragged() {
+                                            if lane_resp.dragged() && self.dragging_clip.is_none() {
                                                 if let (Some((a_idx, a_t)), Some(pos)) =
                                                     (self.drag_anchor, lane_resp.interact_pointer_pos())
                                                 {
@@ -1164,6 +1387,7 @@ impl OxideApp {
                                             if lane_resp.drag_stopped() {
                                                 self.drag_anchor = None;
                                             }
+                                            lane_rects.push((idx, rect));
                                             timeline_x_range = Some((rect.left(), rect.right()));
                                             timeline_y_range = Some(match timeline_y_range {
                                                 Some((y0, y1)) => {
@@ -1180,6 +1404,7 @@ impl OxideApp {
                                                 meters.is_recording
                                                     && track.kind == TrackKind::Vocal
                                                     && idx == self.selected_track,
+                                                self.dragging_clip.map(|d| d.clip_id),
                                             );
                                             if let Some((sel_idx, a, b)) = self.clip_selection {
                                                 if sel_idx == idx && b - a > 0.01 {
@@ -1212,6 +1437,58 @@ impl OxideApp {
                                         );
                                     }
                                     ui.add_space(4.0);
+                                }
+
+                                // Update & paint active clip drag across tracks
+                                if let Some(mut drag) = self.dragging_clip {
+                                    let primary_down = ui.input(|i| i.pointer.primary_down());
+                                    if let (Some((x0, _)), Some(pos)) = (
+                                        timeline_x_range,
+                                        ui.input(|i| i.pointer.interact_pos()),
+                                    ) {
+                                        drag.current_start_sec =
+                                            ((pos.x - x0) / px_per_sec - drag.grab_offset_sec)
+                                                .max(0.0);
+                                        if let Some((hit_idx, _)) = lane_rects
+                                            .iter()
+                                            .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
+                                        {
+                                            drag.current_track_idx = *hit_idx;
+                                        }
+                                    }
+                                    if let Some((_, target_rect)) = lane_rects
+                                        .iter()
+                                        .find(|(i, _)| *i == drag.current_track_idx)
+                                    {
+                                        if let Some(clip) = self
+                                            .tracks
+                                            .get(drag.source_track_idx)
+                                            .and_then(|t| {
+                                                t.clips.iter().find(|c| c.id == drag.clip_id)
+                                            })
+                                        {
+                                            paint_clip_block(
+                                                ui.painter_at(*target_rect),
+                                                *target_rect,
+                                                clip,
+                                                drag.current_start_sec,
+                                                px_per_sec,
+                                                theme::METER_SAFE,
+                                                true,
+                                            );
+                                        }
+                                    }
+                                    if primary_down {
+                                        self.dragging_clip = Some(drag);
+                                    } else {
+                                        self.dragging_clip = None;
+                                        self.move_clip_to_track(
+                                            drag.clip_id,
+                                            drag.source_track_idx,
+                                            drag.current_track_idx,
+                                            drag.current_start_sec,
+                                        );
+                                    }
                                 }
 
                                 // Global FL Studio-style vertical playhead line across all track lanes
@@ -2131,6 +2408,56 @@ fn panel_frame() -> Frame {
         .stroke(Stroke::new(1.0_f32, theme::GLASS_RIM))
 }
 
+fn paint_clip_block(
+    painter: egui::Painter,
+    lane_rect: Rect,
+    clip: &UiClip,
+    start_sec: f32,
+    px_per_sec: f32,
+    wave_color: Color32,
+    is_dragging: bool,
+) {
+    let x0 = lane_rect.left() + start_sec * px_per_sec;
+    let w = (clip.dur_sec * px_per_sec).max(8.0);
+    let clip_rect = Rect::from_min_max(
+        Pos2::new(x0, lane_rect.top() + 2.0),
+        Pos2::new((x0 + w).min(lane_rect.right()), lane_rect.bottom() - 2.0),
+    );
+    if clip_rect.width() <= 1.0 {
+        return;
+    }
+    let fill = if is_dragging {
+        theme::METER_SAFE.gamma_multiply(0.22)
+    } else {
+        theme::ACCENT_LILAC.gamma_multiply(0.14)
+    };
+    let border = if is_dragging {
+        theme::METER_SAFE
+    } else {
+        theme::ACCENT_LILAC.gamma_multiply(0.65)
+    };
+    painter.rect_filled(clip_rect, 4.0, fill);
+    painter.rect_stroke(
+        clip_rect,
+        4.0,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let mid_y = clip_rect.center().y;
+    let n = clip.peaks.len().max(1) as f32;
+    for (i, &amp) in clip.peaks.iter().enumerate() {
+        let x = x0 + (i as f32 / n) * w;
+        if x < clip_rect.left() || x > clip_rect.right() - 1.0 {
+            continue;
+        }
+        let h = amp.clamp(0.02, 1.0) * clip_rect.height() * 0.42;
+        painter.line_segment(
+            [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
+            Stroke::new(1.5_f32, wave_color),
+        );
+    }
+}
+
 fn paint_timeline_lane(
     ui: &Ui,
     rect: Rect,
@@ -2138,6 +2465,7 @@ fn paint_timeline_lane(
     _playhead_sec: f32,
     zoom: f32,
     is_recording_here: bool,
+    dragging_clip_id: Option<u64>,
 ) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::BG_GLASS_DEEP);
@@ -2161,16 +2489,35 @@ fn paint_timeline_lane(
         Stroke::new(1.0_f32, theme::BORDER_SUBTLE.gamma_multiply(0.5)),
     );
 
+    let wave_color = if is_recording_here {
+        theme::METER_HOT
+    } else if track.enabled {
+        theme::ACCENT_LILAC
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    let px_per_sec = 48.0 * zoom;
+
+    if !is_recording_here && !track.clips.is_empty() {
+        for clip in &track.clips {
+            if dragging_clip_id == Some(clip.id) {
+                continue;
+            }
+            paint_clip_block(
+                ui.painter_at(rect),
+                rect,
+                clip,
+                clip.start_sec,
+                px_per_sec,
+                wave_color,
+                false,
+            );
+        }
+        return;
+    }
+
     // Draw waveform if clip loaded or recording
     if !track.waveform.is_empty() {
-        let wave_color = if is_recording_here {
-            theme::METER_HOT
-        } else if track.enabled {
-            theme::ACCENT_LILAC
-        } else {
-            theme::TEXT_SECONDARY
-        };
-        let px_per_sec = 48.0 * zoom;
         let clip_w = if track.clip_dur_sec > 0.0 {
             track.clip_dur_sec * px_per_sec
         } else {
@@ -2702,5 +3049,42 @@ mod tests {
         app.set_track_send(1, AuxBus::Delay, -0.2);
         assert_eq!(app.tracks[1].reverb_send, 1.0);
         assert_eq!(app.tracks[1].delay_send, 0.0);
+    }
+
+    #[test]
+    fn split_clip_at_playhead_creates_two_adjacent_clips() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.selected_track = 0;
+        app.tracks[0].clips.push(UiClip {
+            id: 42,
+            start_sec: 1.0,
+            dur_sec: 4.0,
+            peaks: vec![0.2, 0.4, 0.6, 0.8],
+            name: "beat.mp3".to_owned(),
+        });
+        assert!(app.split_clip_at_playhead(3.0));
+        assert_eq!(app.tracks[0].clips.len(), 2);
+        assert!((app.tracks[0].clips[0].start_sec - 1.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[0].dur_sec - 2.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[1].start_sec - 3.0).abs() < 1e-4);
+        assert!((app.tracks[0].clips[1].dur_sec - 2.0).abs() < 1e-4);
+        assert_ne!(app.tracks[0].clips[0].id, app.tracks[0].clips[1].id);
+    }
+
+    #[test]
+    fn move_clip_transfers_between_tracks_and_updates_start_sec() {
+        let mut app = OxideApp::new(Box::new(SpyEngine::new()));
+        app.tracks[0].clips.push(UiClip {
+            id: 7,
+            start_sec: 0.0,
+            dur_sec: 3.0,
+            peaks: vec![0.5; 4],
+            name: "clip.mp3".to_owned(),
+        });
+        assert!(app.move_clip_to_track(7, 0, 1, 5.5));
+        assert!(app.tracks[0].clips.is_empty());
+        assert_eq!(app.tracks[1].clips.len(), 1);
+        assert_eq!(app.tracks[1].clips[0].id, 7);
+        assert!((app.tracks[1].clips[0].start_sec - 5.5).abs() < 1e-4);
     }
 }
