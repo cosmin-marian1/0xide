@@ -17,6 +17,7 @@ pub(crate) enum Control {
     Replace(usize, Option<Box<RenderTrack>>),
     MoveClips([(usize, Box<RenderTrack>); 2]),
     Settings(usize, Settings),
+    RestoreTracks([Option<Option<Box<RenderTrack>>>; MAX_TRACKS]),
 }
 
 pub(crate) enum Capture {
@@ -26,7 +27,7 @@ pub(crate) enum Capture {
     Truncated,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) params: VocalChainParams,
     pub(crate) order: [Device; 5],
@@ -372,7 +373,7 @@ impl Graph {
         channels: usize,
     ) {
         // Leave commands queued when the control thread has not reclaimed old tracks.
-        while self.retired.slots() > 0 {
+        while self.retired.slots() >= MAX_TRACKS {
             let Ok(command) = self.control.pop() else {
                 break;
             };
@@ -423,6 +424,19 @@ impl Graph {
                             let _ = self.retired.push(old);
                         }
                     }
+                }
+                Control::RestoreTracks(tracks) => {
+                    for (slot, next) in tracks.into_iter().enumerate() {
+                        if let Some(next) = next {
+                            if let Some(old) =
+                                std::mem::replace(&mut self.tracks.tracks[slot], next)
+                            {
+                                self.waveform.clear_track(old.id);
+                                let _ = self.retired.push(old);
+                            }
+                        }
+                    }
+                    self.cursor = self.cursor.min(self.tracks.len());
                 }
                 Control::Settings(slot, settings) => {
                     if let Some(track) = &mut self.tracks.tracks[slot] {
@@ -566,7 +580,7 @@ mod tests {
         let (recorded, mut take) = RingBuffer::new(8);
         let (meters, mut snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
         let (waveform, mut peaks) = triple_buffer::triple_buffer(&None);
-        let (retired, _reclaimed) = RingBuffer::new(8);
+        let (retired, _reclaimed) = RingBuffer::new(MAX_TRACKS + 8);
         let mut tracks = Mixer::empty(48_000);
         tracks.tracks[0] = Some(Box::new(RenderTrack::new(
             TrackId(0),
