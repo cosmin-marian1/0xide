@@ -6,7 +6,7 @@ mod theme;
 pub use app::{EngineBridge, MockEngineBridge, OxideApp};
 
 use audio_engine::Engine;
-use shared::{EngineCommand, MeterSnapshot, TrackId, WaveformPeaks};
+use shared::{ClipId, EngineCommand, MeterSnapshot, TrackId, WaveformPeaks};
 
 struct AudioEngineBridge(Engine);
 
@@ -37,6 +37,47 @@ impl EngineBridge for AudioEngineBridge {
 
     fn clip_waveform(&mut self, track: TrackId) -> Option<(f32, Vec<f32>)> {
         self.0.clip_waveform(track)
+    }
+
+    fn split_clip(&mut self, track: TrackId, clip_id: u64, at_sec: f32) -> Result<(), String> {
+        self.0
+            .send_command(EngineCommand::SplitClip {
+                track,
+                clip: ClipId(clip_id),
+                at_sec,
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn move_clip(
+        &mut self,
+        clip_id: u64,
+        target_track: TrackId,
+        start_sec: f32,
+    ) -> Result<(), String> {
+        self.0
+            .send_command(EngineCommand::MoveClip {
+                clip: ClipId(clip_id),
+                target_track,
+                start_sec,
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn track_clips(&mut self, track: TrackId) -> Option<Vec<app::UiClip>> {
+        Some(
+            self.0
+                .track_clips(track)
+                .into_iter()
+                .map(|c| app::UiClip {
+                    id: c.id.0,
+                    start_sec: c.start_sec,
+                    dur_sec: c.dur_sec,
+                    peaks: c.peaks,
+                    name: c.name,
+                })
+                .collect(),
+        )
     }
 }
 

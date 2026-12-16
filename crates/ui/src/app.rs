@@ -109,7 +109,9 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::Seek(_)
             | EngineCommand::ClearClip(_)
             | EngineCommand::SetClipTrim(_, _, _)
-            | EngineCommand::DeleteClipRange(_, _, _) => {}
+            | EngineCommand::DeleteClipRange(_, _, _)
+            | EngineCommand::SplitClip { .. }
+            | EngineCommand::MoveClip { .. } => {}
         }
         Ok(())
     }
