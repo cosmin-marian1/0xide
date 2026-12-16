@@ -215,7 +215,7 @@ impl FileBrowser {
             .show(ui, |ui| {
                 if self.entries.is_empty() {
                     ui.label(
-                        RichText::new("Niciun fișier audio (.wav) aici.")
+                        RichText::new("Niciun fișier audio (.wav, .mp3) aici.")
                             .small()
                             .color(theme::TEXT_SECONDARY),
                     );
@@ -272,7 +272,7 @@ impl FileBrowser {
 fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3"))
 }
 
 fn normalize_for_search(s: &str) -> String {
@@ -312,15 +312,28 @@ pub fn matches_query(name: &str, query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_query;
+    use std::path::Path;
+
+    use super::{is_audio_file, matches_query};
 
     #[test]
     fn matches_artist_and_title_with_diacritics() {
-        let name = "Tego Calderon - Cosa Buena Instrumental.wav";
+        let name = "Tego Calderon - Cosa Buena Instrumental.mp3";
         assert!(matches_query(name, ""));
         assert!(matches_query(name, "tego calderon cosa buena"));
         assert!(matches_query(name, "Tego Calderón – Cosa Buena"));
         assert!(matches_query(name, "cosa tego"));
         assert!(!matches_query(name, "tego remix"));
+    }
+
+    #[test]
+    fn accepts_wav_and_mp3_extensions() {
+        assert!(is_audio_file(Path::new("beat.wav")));
+        assert!(is_audio_file(Path::new("BEAT.WAV")));
+        assert!(is_audio_file(Path::new(
+            "Tego Calderon - Cosa Buena Instrumental.mp3"
+        )));
+        assert!(is_audio_file(Path::new("track.MP3")));
+        assert!(!is_audio_file(Path::new("notes.txt")));
     }
 }

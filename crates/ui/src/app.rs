@@ -402,6 +402,9 @@ impl OxideApp {
                 Some(format!("Clip încărcat pe Track {}: {name}", track_idx + 1)),
             );
         }
+        if self.tracks.get(track_idx).is_some_and(|t| t.waveform.is_empty()) {
+            self.refresh_track_waveform(track_idx);
+        }
     }
 
     fn trigger_ai_mix(&mut self) {
