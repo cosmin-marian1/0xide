@@ -79,6 +79,10 @@ impl EngineBridge for AudioEngineBridge {
                 .collect(),
         )
     }
+
+    fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
+        Some(self.0.project_snapshot())
+    }
 }
 
 fn main() -> eframe::Result<()> {

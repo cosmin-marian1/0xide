@@ -59,6 +59,9 @@ pub trait EngineBridge {
     fn track_clips(&mut self, _track: TrackId) -> Option<Vec<UiClip>> {
         None
     }
+    fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -107,7 +110,8 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::SetClipTrim(_, _, _)
             | EngineCommand::DeleteClipRange(_, _, _)
             | EngineCommand::SplitClip { .. }
-            | EngineCommand::MoveClip { .. } => {}
+            | EngineCommand::MoveClip { .. }
+            | EngineCommand::SetTempo(_) => {}
         }
         Ok(())
     }
@@ -337,7 +341,71 @@ impl OxideApp {
             dragging_clip: None,
         };
         app.push_vocal_params();
+        app.sync_from_project_snapshot();
         app
+    }
+
+    pub(super) fn sync_from_project_snapshot(&mut self) {
+        let Some(snapshot) = self.engine.project_snapshot() else {
+            return;
+        };
+        if snapshot.bpm.is_finite() {
+            self.bpm = snapshot.bpm.clamp(40.0, 240.0);
+        }
+        while self.tracks.len() < snapshot.tracks.len() {
+            let next_id = self.tracks.len() + 1;
+            let name = snapshot.tracks[self.tracks.len()].name.clone();
+            self.tracks.push(TrackView::new(next_id, name));
+        }
+        for (idx, snap_track) in snapshot.tracks.iter().enumerate() {
+            let track = &mut self.tracks[idx];
+            track.name = snap_track.name.clone();
+            track.kind = snap_track.kind;
+            track.params = snap_track.params;
+            track.gain_db = if snap_track.gain > 0.0001 {
+                (20.0 * snap_track.gain.log10()).clamp(-36.0, 12.0)
+            } else {
+                -36.0
+            };
+            track.reverb_send = snap_track.reverb_send;
+            track.delay_send = snap_track.delay_send;
+            track.enabled = snap_track.enabled;
+            track.muted = snap_track.mute;
+            track.solo = snap_track.solo;
+
+            let clips_match = track.clips.len() == snap_track.clips.len()
+                && track
+                    .clips
+                    .iter()
+                    .zip(snap_track.clips.iter())
+                    .all(|(ui_c, eng_c)| {
+                        ui_c.id == eng_c.id.0
+                            && (ui_c.start_sec - eng_c.start_sec).abs() < 0.001
+                            && (ui_c.dur_sec - eng_c.dur_sec).abs() < 0.001
+                    });
+            if !clips_match {
+                if let Some(clips) = self.engine.track_clips(snap_track.id) {
+                    track.clips = clips;
+                } else {
+                    track.clips = snap_track
+                        .clips
+                        .iter()
+                        .map(|c| UiClip {
+                            id: c.id.0,
+                            start_sec: c.start_sec,
+                            dur_sec: c.dur_sec,
+                            peaks: Vec::new(),
+                            name: c.name.clone(),
+                        })
+                        .collect();
+                }
+                track.clip_dur_sec = track
+                    .clips
+                    .iter()
+                    .map(|c| c.start_sec + c.dur_sec)
+                    .fold(0.0_f32, f32::max);
+            }
+        }
     }
 
     pub(super) fn send_engine(&mut self, cmd: EngineCommand, ok_status: Option<String>) {

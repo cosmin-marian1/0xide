@@ -418,4 +418,97 @@ mod tests {
         assert_eq!(app.tracks[1].clips[0].id, 7);
         assert!((app.tracks[1].clips[0].start_sec - 5.5).abs() < 1e-4);
     }
+
+    #[test]
+    fn project_snapshot_syncs_tempo_and_engine_clip_ids_after_split_and_move() {
+        struct RealEngineBridge(audio_engine::Engine);
+        impl EngineBridge for RealEngineBridge {
+            fn send(&mut self, cmd: EngineCommand) -> Result<(), String> {
+                self.0.send_command(cmd).map_err(|e| e.to_string())
+            }
+            fn meters(&mut self) -> MeterSnapshot {
+                self.0.meter_snapshot()
+            }
+            fn analysis_input(&mut self, track: TrackId) -> Result<(u32, Vec<f32>), String> {
+                self.0.analysis_input(track).map_err(|e| e.to_string())
+            }
+            fn split_clip(&mut self, track: TrackId, clip_id: u64, at_sec: f32) -> Result<(), String> {
+                self.0
+                    .send_command(EngineCommand::SplitClip {
+                        track,
+                        clip: shared::ClipId(clip_id),
+                        at_sec,
+                    })
+                    .map_err(|e| e.to_string())
+            }
+            fn move_clip(
+                &mut self,
+                clip_id: u64,
+                target_track: TrackId,
+                start_sec: f32,
+            ) -> Result<(), String> {
+                self.0
+                    .send_command(EngineCommand::MoveClip {
+                        clip: shared::ClipId(clip_id),
+                        target_track,
+                        start_sec,
+                    })
+                    .map_err(|e| e.to_string())
+            }
+            fn track_clips(&mut self, track: TrackId) -> Option<Vec<UiClip>> {
+                Some(
+                    self.0
+                        .track_clips(track)
+                        .into_iter()
+                        .map(|c| UiClip {
+                            id: c.id.0,
+                            start_sec: c.start_sec,
+                            dur_sec: c.dur_sec,
+                            peaks: c.peaks,
+                            name: c.name,
+                        })
+                        .collect(),
+                )
+            }
+            fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
+                Some(self.0.project_snapshot())
+            }
+        }
+
+        let mut app = OxideApp::new(Box::new(RealEngineBridge(audio_engine::Engine::new())));
+        assert!((app.bpm - 128.0).abs() < 1e-4);
+
+        app.set_tempo(142.5);
+        app.sync_from_project_snapshot();
+        assert!((app.bpm - 142.5).abs() < 1e-4);
+
+        let wav_path = std::env::temp_dir().join("oxide_f03_ui_test.wav");
+        let data = vec![0u8; 48000 * 4 * 2]; // 2 seconds stereo 16-bit PCM
+        let wav = make_wav(1, 2, 48000, 16, &data);
+        std::fs::write(&wav_path, wav).unwrap();
+
+        app.load_wav_into_track(0, wav_path.clone());
+        let _ = std::fs::remove_file(&wav_path);
+
+        app.sync_from_project_snapshot();
+        assert_eq!(app.tracks[0].clips.len(), 1);
+        let snap0 = app.engine.project_snapshot().unwrap();
+        assert_eq!(app.tracks[0].clips[0].id, snap0.tracks[0].clips[0].id.0);
+
+        app.selected_track = 0;
+        assert!(app.split_clip_at_playhead(1.0));
+        let snap1 = app.engine.project_snapshot().unwrap();
+        let ui_ids: Vec<u64> = app.tracks[0].clips.iter().map(|c| c.id).collect();
+        let eng_ids: Vec<u64> = snap1.tracks[0].clips.iter().map(|c| c.id.0).collect();
+        assert_eq!(ui_ids, eng_ids);
+        assert_eq!(ui_ids.len(), 2);
+
+        let right_id = ui_ids[1];
+        assert!(app.move_clip_to_track(right_id, 0, 1, 2.5));
+        let snap2 = app.engine.project_snapshot().unwrap();
+        assert_eq!(app.tracks[0].clips.len(), 1);
+        assert_eq!(app.tracks[1].clips.len(), 1);
+        assert_eq!(app.tracks[1].clips[0].id, snap2.tracks[1].clips[0].id.0);
+        assert_eq!(app.tracks[1].clips[0].id, right_id);
+    }
 }

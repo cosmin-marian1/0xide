@@ -44,6 +44,15 @@ impl OxideApp {
         }
     }
 
+    pub(super) fn set_tempo(&mut self, bpm: f32) {
+        if !bpm.is_finite() {
+            return;
+        }
+        let clamped = bpm.clamp(40.0, 240.0);
+        self.bpm = clamped;
+        self.send_engine(EngineCommand::SetTempo(clamped), None);
+    }
+
     pub(super) fn handle_tap_tempo(&mut self) {
         let now = Instant::now();
         if self
@@ -67,7 +76,8 @@ impl OxideApp {
             let intervals = (self.tap_times.len() - 1) as f32;
             if total > 0.05 {
                 let bpm = (60.0 * intervals / total).clamp(40.0, 240.0);
-                self.bpm = (bpm * 2.0).round() / 2.0;
+                let rounded = (bpm * 2.0).round() / 2.0;
+                self.set_tempo(rounded);
                 self.status_line = format!("Tap Tempo: {:.1} BPM", self.bpm);
             }
         }
@@ -159,12 +169,15 @@ impl OxideApp {
 
             ui.separator();
             ui.label(RichText::new("BPM").small().color(theme::TEXT_SECONDARY));
-            ui.add(
+            let bpm_resp = ui.add(
                 egui::DragValue::new(&mut self.bpm)
                     .range(40.0..=240.0)
                     .speed(0.5)
                     .max_decimals(1),
             );
+            if bpm_resp.changed() {
+                self.set_tempo(self.bpm);
+            }
             if ui
                 .small_button("Tap")
                 .on_hover_text("Apasă ritmic de 2–4 ori pentru Tap Tempo")
