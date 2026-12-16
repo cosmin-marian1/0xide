@@ -73,6 +73,17 @@ impl eframe::App for OxideApp {
             self.sidebar_open = false;
         }
 
+        egui::TopBottomPanel::top("menu_bar")
+            .frame(
+                Frame::new()
+                    .fill(theme::BG_GLASS_DEEP)
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+            )
+            .show(ctx, |ui| {
+                self.render_menu_bar(ui, meters);
+            });
+
         egui::TopBottomPanel::top("transport_bar")
             .frame(
                 Frame::new()
@@ -184,6 +195,7 @@ impl eframe::App for OxideApp {
             });
 
         self.render_plugin_popups(ctx);
+        self.render_shortcuts_help_window(ctx);
 
         if meters.is_playing || meters.is_recording || self.ai_busy || meters_active {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));

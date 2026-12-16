@@ -6,7 +6,7 @@ use shared::{EngineCommand, MeterSnapshot, TrackKind};
 
 use crate::theme;
 
-use super::state::OxideApp;
+use super::state::{BottomMode, OxideApp, SnapMode, TrackView};
 
 impl OxideApp {
     pub(super) fn toggle_record(&mut self, is_recording: bool) {
@@ -81,6 +81,182 @@ impl OxideApp {
         }
     }
 
+
+    pub(super) fn render_menu_bar(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Export Mix WAV").clicked() {
+                    let path = PathBuf::from(self.export_path.trim());
+                    self.send_engine(
+                        EngineCommand::ExportWav(path.clone()),
+                        Some(format!("Exportat: {}", path.display())),
+                    );
+                    ui.close_menu();
+                }
+                if ui.button("Toggle Files Browser").clicked() {
+                    self.sidebar_open = !self.sidebar_open;
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Edit", |ui| {
+                if ui.button("Split Clip at Playhead").clicked() {
+                    self.split_clip_at_playhead(meters.playhead_sec);
+                    ui.close_menu();
+                }
+                let has_sel = self
+                    .clip_selection
+                    .is_some_and(|(_, a, b)| b - a > 0.01);
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Cut Selected Range (Del)"))
+                    .clicked()
+                {
+                    self.delete_selected_range();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Trim to Selection"))
+                    .clicked()
+                {
+                    self.trim_selected_range();
+                    ui.close_menu();
+                }
+                if ui.button("Clear Selected Track Clip").clicked() {
+                    self.clear_selected_clip();
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Track", |ui| {
+                let can_add = self.tracks.len() < shared::MAX_TRACKS;
+                if ui
+                    .add_enabled(can_add, egui::Button::new("Add Audio Track"))
+                    .clicked()
+                {
+                    let next_engine_id = self
+                        .tracks
+                        .iter()
+                        .map(|t| t.engine_id.0)
+                        .max()
+                        .map(|m| m + 1)
+                        .unwrap_or(0);
+                    let next_display = next_engine_id as usize + 1;
+                    let name = format!("Track {next_display}");
+                    let mut tv = TrackView::new(next_display, name.clone());
+                    tv.engine_id = shared::TrackId(next_engine_id);
+                    self.tracks.push(tv);
+                    self.send_engine(
+                        EngineCommand::AddTrack {
+                            id: shared::TrackId(next_engine_id),
+                            name,
+                            kind: TrackKind::Audio,
+                        },
+                        Some(format!("Track {next_display} adăugat")),
+                    );
+                    ui.close_menu();
+                }
+                if ui.button("Toggle Mute (M)").clicked() {
+                    if let Some(t) = self.tracks.get_mut(self.selected_track) {
+                        t.muted = !t.muted;
+                        self.sync_track_gains();
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("Toggle Solo (S)").clicked() {
+                    if let Some(t) = self.tracks.get_mut(self.selected_track) {
+                        t.solo = !t.solo;
+                        self.sync_track_gains();
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("Toggle Record (R)").clicked() {
+                    self.toggle_record(meters.is_recording);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(!self.ai_busy, egui::Button::new("AI Auto-Mix Selected Track"))
+                    .clicked()
+                {
+                    self.trigger_ai_mix();
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut self.sidebar_open, "Files Sidebar");
+                ui.checkbox(&mut self.rack_open, "Bottom Rack / Mixer");
+                ui.checkbox(&mut self.ai_drawer_open, "AI Engineer Panel");
+                ui.separator();
+                if ui.button("Rack: Chain Mode").clicked() {
+                    self.bottom_mode = BottomMode::Chain;
+                    self.rack_open = true;
+                    ui.close_menu();
+                }
+                if ui.button("Rack: Mixer Mode").clicked() {
+                    self.bottom_mode = BottomMode::Mixer;
+                    self.rack_open = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.menu_button(format!("Snap ({})", self.snap_mode.label()), |ui| {
+                    for mode in SnapMode::ALL {
+                        if ui
+                            .selectable_label(self.snap_mode == mode, mode.label())
+                            .clicked()
+                        {
+                            self.snap_mode = mode;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+
+            ui.menu_button("Help", |ui| {
+                if ui.button("Keyboard Shortcuts").clicked() {
+                    self.shortcuts_help_open = true;
+                    ui.close_menu();
+                }
+                if ui.button("About 0xide").clicked() {
+                    self.status_line = "0xide — Rust DAW + AI Sound Engineer".to_owned();
+                    ui.close_menu();
+                }
+            });
+        });
+    }
+
+    pub(super) fn render_shortcuts_help_window(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_help_open {
+            return;
+        }
+        let mut open = self.shortcuts_help_open;
+        egui::Window::new("Keyboard Shortcuts")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("shortcuts_help_grid")
+                    .striped(true)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        for (key, desc) in [
+                            ("Space", "Play / Stop"),
+                            ("R", "Record on selected VOC track"),
+                            ("M", "Mute selected track"),
+                            ("S", "Solo selected track"),
+                            ("B", "Bypass FX chain"),
+                            ("Delete", "Cut selected range"),
+                            ("Esc", "Clear selection"),
+                            ("Alt + Drag", "Bypass snap while moving clip"),
+                        ] {
+                            ui.label(RichText::new(key).monospace().strong());
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.shortcuts_help_open = open;
+    }
 
     pub(super) fn render_transport(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
         ui.horizontal(|ui| {
