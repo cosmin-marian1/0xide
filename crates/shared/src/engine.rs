@@ -8,6 +8,10 @@ use crate::VocalChainParams;
 #[serde(transparent)]
 pub struct TrackId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipId(pub u64);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind {
     Audio,
@@ -43,6 +47,16 @@ pub enum EngineCommand {
     RemoveTrack(TrackId),
     LoadClip(TrackId, PathBuf),
     ClearClip(TrackId),
+    SplitClip {
+        track: TrackId,
+        clip: ClipId,
+        at_sec: f32,
+    },
+    MoveClip {
+        clip: ClipId,
+        target_track: TrackId,
+        start_sec: f32,
+    },
     SetClipTrim(TrackId, f32, f32),
     DeleteClipRange(TrackId, f32, f32),
     SetTrackEnabled(TrackId, bool),

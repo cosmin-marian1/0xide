@@ -67,6 +67,10 @@ pub struct AudioAnalysisReport {
 - `ClearClip(TrackId)` golește clipul și păstrează pista. `SetClipTrim(TrackId, f32, f32)` restrânge porțiunea vizibilă păstrând eșantioanele sursă. `DeleteClipRange(TrackId, f32, f32)` elimină selecția și lipește capetele. Intervalele folosesc secunde relative la clipul vizibil.
 - `Engine::clip_waveform(TrackId)` întoarce durata și maximele absolute ale clipului vizibil. `Engine::live_spectrum()` întoarce 64 de benzi logaritmice normalizate pentru ieșirea master. FFT rulează pe firul apelant.
 
+- `ClipId(pub u64)` identifică un clip în sesiune, inclusiv după mutare. `SplitClip { track, clip, at_sec }` împarte clipul la o poziție absolută pe timeline. Bucata din stânga păstrează ID-ul, iar cea din dreapta primește un ID nou.
+- `MoveClip { clip, target_track, start_sec }` mută clipul la o poziție absolută pe pista țintă. Fragmentele suprapuse se însumează înainte de efectele pistei.
+- `Engine::track_clips(TrackId) -> Vec<ClipPreview>` expune `id`, `start_sec`, `dur_sec`, `peaks` și `name`. `ClearClip` golește pista, iar editările de interval existente se aplică unei piste cu un singur clip.
+
 ## Changelog
 
 - `SetTrackSend(TrackId, AuxBus, f32)` setează nivelul liniar al unui send post-fader către `AuxBus::Reverb` sau `AuxBus::Delay`. Nivelul pornește de la 0, se limitează la `0..=1` și trebuie să fie finit. Returul stereo conține doar semnalul procesat și intră în master la playback și export.
