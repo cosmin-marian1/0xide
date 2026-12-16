@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use egui::{Align, CornerRadius, Frame, Layout, RichText, Stroke, Ui};
-use shared::{EngineCommand, MeterSnapshot, TrackId, TrackKind};
+use shared::{EngineCommand, MeterSnapshot, TrackKind};
 
 use crate::theme;
 
@@ -23,10 +23,8 @@ impl OxideApp {
             if is_vocal {
                 let idx = self.selected_track;
                 let name = self.tracks[idx].name.clone();
-                match self
-                    .engine
-                    .send(EngineCommand::StartTrackRecord(TrackId(idx as u32)))
-                {
+                let tid = self.track_id_at(idx);
+                match self.engine.send(EngineCommand::StartTrackRecord(tid)) {
                     Ok(()) => {
                         self.tracks[idx].waveform.clear();
                         self.tracks[idx].clip_dur_sec = 0.0;

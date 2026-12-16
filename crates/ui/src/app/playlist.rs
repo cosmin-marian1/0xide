@@ -17,7 +17,7 @@ impl OxideApp {
             return false;
         };
         let clip_id = self.tracks[idx].clips[clip_pos].id;
-        let tid = TrackId(idx as u32);
+        let tid = self.track_id_at(idx);
         if let Err(err) = self.engine.split_clip(tid, clip_id, at_sec) {
             self.status_line = format!("Split eșuat: {err}");
             return false;
@@ -71,12 +71,13 @@ impl OxideApp {
         if source_idx >= self.tracks.len() || target_idx >= self.tracks.len() {
             return false;
         }
-        let target_tid = TrackId(target_idx as u32);
+        let source_tid = self.track_id_at(source_idx);
+        let target_tid = self.track_id_at(target_idx);
         if let Err(err) = self.engine.move_clip(clip_id, target_tid, clamped_start) {
             self.status_line = format!("Mutare clip eșuată: {err}");
             return false;
         }
-        let synced_src = self.engine.track_clips(TrackId(source_idx as u32));
+        let synced_src = self.engine.track_clips(source_tid);
         let synced_dst = self.engine.track_clips(target_tid);
         if let (Some(src_clips), Some(dst_clips)) = (synced_src, synced_dst) {
             self.tracks[source_idx].clips = src_clips;
@@ -114,7 +115,7 @@ impl OxideApp {
         if b - a <= 0.01 {
             return;
         }
-        let tid = TrackId(idx as u32);
+        let tid = self.track_id_at(idx);
         self.send_engine(
             EngineCommand::DeleteClipRange(tid, a, b),
             Some(format!("Tăiat interval {a:.2}s–{b:.2}s")),
@@ -130,7 +131,7 @@ impl OxideApp {
         if b - a <= 0.01 {
             return;
         }
-        let tid = TrackId(idx as u32);
+        let tid = self.track_id_at(idx);
         self.send_engine(
             EngineCommand::SetClipTrim(tid, a, b),
             Some(format!("Trim la {a:.2}s–{b:.2}s")),
@@ -141,7 +142,7 @@ impl OxideApp {
 
     pub(super) fn clear_selected_clip(&mut self) {
         let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-        let tid = TrackId(idx as u32);
+        let tid = self.track_id_at(idx);
         self.send_engine(
             EngineCommand::ClearClip(tid),
             Some(format!("Clip șters de pe Track {}", idx + 1)),

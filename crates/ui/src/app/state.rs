@@ -487,15 +487,23 @@ impl OxideApp {
         &mut self.tracks[idx].params
     }
 
+    pub(super) fn track_id_at(&self, idx: usize) -> TrackId {
+        self.tracks
+            .get(idx)
+            .map(|t| t.engine_id)
+            .unwrap_or(TrackId(idx as u32))
+    }
+
     pub(super) fn push_track_params(&mut self, idx: usize) {
         let Some(track) = self.tracks.get_mut(idx) else {
             return;
         };
+        let tid = track.engine_id;
         let mut p = track.params;
         AiMixer::sanitize_params(&mut p);
         track.params = p;
-        self.send_engine(EngineCommand::SetTrackParams(TrackId(idx as u32), p), None);
-        if idx == 1 {
+        self.send_engine(EngineCommand::SetTrackParams(tid, p), None);
+        if tid == TrackId(1) {
             self.send_engine(EngineCommand::UpdateVocalParams(p), None);
         }
     }
@@ -508,14 +516,12 @@ impl OxideApp {
     pub(super) fn set_track_send(&mut self, idx: usize, bus: AuxBus, level: f32) {
         let clamped = level.clamp(0.0, 1.0);
         if let Some(track) = self.tracks.get_mut(idx) {
+            let tid = track.engine_id;
             match bus {
                 AuxBus::Reverb => track.reverb_send = clamped,
                 AuxBus::Delay => track.delay_send = clamped,
             }
-            self.send_engine(
-                EngineCommand::SetTrackSend(TrackId(idx as u32), bus, clamped),
-                None,
-            );
+            self.send_engine(EngineCommand::SetTrackSend(tid, bus, clamped), None);
         }
     }
 
@@ -523,9 +529,8 @@ impl OxideApp {
         let cmds: Vec<EngineCommand> = self
             .tracks
             .iter()
-            .enumerate()
-            .flat_map(|(idx, t)| {
-                let tid = TrackId(idx as u32);
+            .flat_map(|t| {
+                let tid = t.engine_id;
                 [
                     EngineCommand::SetTrackGainDb(tid, t.gain_db),
                     EngineCommand::SetTrackMute(tid, t.muted),
@@ -539,46 +544,55 @@ impl OxideApp {
     }
 
     pub(super) fn load_wav_into_track(&mut self, track_idx: usize, path: PathBuf) {
-        let (dur_sec, peaks) = sample_wav_preview(&path);
+        let tid = self.track_id_at(track_idx);
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.display().to_string());
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.clip_path = Some(path.clone());
-            track.clip_dur_sec = dur_sec;
-            track.waveform = peaks.clone();
-            if dur_sec > 0.0 {
-                let id = self.next_local_clip_id;
-                self.next_local_clip_id += 1;
-                track.clips = vec![UiClip {
-                    id,
-                    start_sec: 0.0,
-                    dur_sec,
-                    peaks,
-                    name: name.clone(),
-                }];
-            } else {
-                track.clips.clear();
-            }
-        }
-        if track_idx == 0 {
+        if tid == TrackId(0) {
             self.send_engine(
-                EngineCommand::LoadBeat(path),
+                EngineCommand::LoadBeat(path.clone()),
                 Some(format!("Beat încărcat pe Track 1: {name}")),
             );
         } else {
             self.send_engine(
-                EngineCommand::LoadClip(TrackId(track_idx as u32), path),
+                EngineCommand::LoadClip(tid, path.clone()),
                 Some(format!("Clip încărcat pe Track {}: {name}", track_idx + 1)),
             );
         }
-        if self
-            .tracks
-            .get(track_idx)
-            .is_some_and(|t| t.waveform.is_empty() || t.clips.is_empty())
-        {
-            self.refresh_track_waveform(track_idx);
+        if let Some(clips) = self.engine.track_clips(tid) {
+            if let Some(track) = self.tracks.get_mut(track_idx) {
+                track.clip_path = Some(path);
+                track.clip_dur_sec = clips
+                    .iter()
+                    .map(|c| c.start_sec + c.dur_sec)
+                    .fold(0.0_f32, f32::max);
+                track.waveform = clips
+                    .first()
+                    .map(|c| c.peaks.clone())
+                    .unwrap_or_default();
+                track.clips = clips;
+            }
+        } else {
+            let (dur_sec, peaks) = sample_wav_preview(&path);
+            if let Some(track) = self.tracks.get_mut(track_idx) {
+                track.clip_path = Some(path);
+                track.clip_dur_sec = dur_sec;
+                track.waveform = peaks.clone();
+                if dur_sec > 0.0 {
+                    let id = self.next_local_clip_id;
+                    self.next_local_clip_id += 1;
+                    track.clips = vec![UiClip {
+                        id,
+                        start_sec: 0.0,
+                        dur_sec,
+                        peaks,
+                        name,
+                    }];
+                } else {
+                    track.clips.clear();
+                }
+            }
         }
     }
 
@@ -605,7 +619,7 @@ impl OxideApp {
     }
 
     pub(super) fn refresh_track_waveform(&mut self, idx: usize) {
-        let tid = TrackId(idx as u32);
+        let tid = self.track_id_at(idx);
         if let Some(clips) = self.engine.track_clips(tid) {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.clip_dur_sec = clips

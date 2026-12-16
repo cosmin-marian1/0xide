@@ -3,7 +3,7 @@ use std::thread;
 
 use ai_mixer::{AiConfig, AiMixer};
 use egui::{Align, Layout, RichText, Ui, Vec2};
-use shared::{AiEngineerRequest, AiEngineerResponse, Provider, TrackId};
+use shared::{AiEngineerRequest, AiEngineerResponse, Provider};
 
 use crate::theme;
 
@@ -15,7 +15,8 @@ impl OxideApp {
             return;
         }
         let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-        let (sample_rate, samples) = match self.engine.analysis_input(TrackId(sel_idx as u32)) {
+        let sel_tid = self.track_id_at(sel_idx);
+        let (sample_rate, samples) = match self.engine.analysis_input(sel_tid) {
             Ok(data) if !data.1.is_empty() => data,
             Ok(_) => {
                 let msg = "Nu există audio vocal înregistrat pentru analiză.".to_owned();
