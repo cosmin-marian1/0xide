@@ -71,6 +71,9 @@ pub struct AudioAnalysisReport {
 - `MoveClip { clip, target_track, start_sec }` mută clipul la o poziție absolută pe pista țintă. Fragmentele suprapuse se însumează înainte de efectele pistei.
 - `Engine::track_clips(TrackId) -> Vec<ClipPreview>` expune `id`, `start_sec`, `dur_sec`, `peaks` și `name`. `ClearClip` golește pista, iar editările de interval existente se aplică unei piste cu un singur clip.
 
+- F0.3: `Engine::project_snapshot()` expune tempo-ul și pistele cu setările de mix și ID-urile clipurilor. Pozițiile și duratele clipurilor sunt în secunde. Formele de undă se citesc prin `track_clips`.
+- `SetTempo(f32)` validează un BPM finit între 40 și 240 inclusiv. Tempo-ul implicit este 128 BPM. Comanda actualizează grila fără să mute clipurile audio.
+
 ## Changelog
 
 - `SetTrackSend(TrackId, AuxBus, f32)` setează nivelul liniar al unui send post-fader către `AuxBus::Reverb` sau `AuxBus::Delay`. Nivelul pornește de la 0, se limitează la `0..=1` și trebuie să fie finit. Returul stereo conține doar semnalul procesat și intră în master la playback și export.
