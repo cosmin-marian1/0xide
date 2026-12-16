@@ -106,3 +106,5 @@ pub enum Provider {
     OpenAiCompatible,
 }
 ```
+
+- F0.4: `Undo` și `Redo` restaurează editări ale proiectului. Comenzile de transport și monitorizare rămân independente.

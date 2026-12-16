@@ -27,6 +27,9 @@ const MAX_RECORD_SECONDS: usize = 120;
 
 pub struct Engine {
     project: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    clips_before_capture: Vec<Clip>,
     recording_truncated: bool,
     capture_pending: Option<usize>,
     input_monitoring: bool,
@@ -34,12 +37,14 @@ pub struct Engine {
     initial_seek: f32,
 }
 
+#[derive(Clone, PartialEq)]
 struct Project {
     tracks: [Option<Track>; MAX_TRACKS],
     bpm: f32,
     next_clip_id: u64,
 }
 
+#[derive(Clone, PartialEq)]
 struct Track {
     id: TrackId,
     name: String,
@@ -79,6 +84,16 @@ struct Clip {
     range: Range<usize>,
     start: f64,
     name: Arc<str>,
+}
+
+impl PartialEq for Clip {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && Arc::ptr_eq(&self.source, &other.source)
+            && self.range == other.range
+            && self.start == other.start
+            && self.name == other.name
+    }
 }
 
 impl Clip {
@@ -204,6 +219,9 @@ impl Engine {
                 bpm: 128.0,
                 next_clip_id: 0,
             },
+            undo: Vec::new(),
+            redo: Vec::new(),
+            clips_before_capture: Vec::new(),
             recording_truncated: false,
             capture_pending: None,
             input_monitoring: false,
@@ -220,10 +238,85 @@ impl Engine {
     }
 
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
+        self.drain_recording();
         match command {
+            EngineCommand::Undo => return self.restore_history(false),
+            EngineCommand::Redo => return self.restore_history(true),
+            EngineCommand::Play
+            | EngineCommand::Stop
+            | EngineCommand::Seek(_)
+            | EngineCommand::StartRecord
+            | EngineCommand::StartTrackRecord(_)
+            | EngineCommand::StopRecord
+            | EngineCommand::SetInputMonitoring(_)
+            | EngineCommand::ExportWav(_) => return self.apply_command(command),
+            _ => {}
+        }
+        let previous = self.history_snapshot();
+        self.apply_command(command)?;
+        if previous != self.history_snapshot() {
+            self.remember(previous);
+        }
+        Ok(())
+    }
+
+    fn history_snapshot(&self) -> Project {
+        let mut project = self.project.clone();
+        if let Some(slot) = self.capture_pending {
+            project.tracks[slot].as_mut().unwrap().clips = self.clips_before_capture.clone();
+        }
+        project
+    }
+
+    fn remember(&mut self, previous: Project) {
+        const HISTORY_LIMIT: usize = 100;
+        if self.undo.len() == HISTORY_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(previous);
+        self.redo.clear();
+    }
+
+    fn restore_history(&mut self, redo: bool) -> Result<()> {
+        if self.capture_pending.is_some() {
+            return Err("Stop recording before restoring history".into());
+        }
+        let history = if redo { &mut self.redo } else { &mut self.undo };
+        let Some(next) = history.last().cloned() else {
+            return Ok(());
+        };
+        if let Some(active) = &self.active {
+            let rate = active.sample_rate;
+            let tracks = std::array::from_fn(|slot| {
+                (next.tracks[slot] != self.project.tracks[slot]).then(|| {
+                    next.tracks[slot]
+                        .as_ref()
+                        .map(|track| track.renderer(&track.clips, rate))
+                })
+            });
+            if tracks.iter().any(Option::is_some) {
+                self.update(Control::RestoreTracks(tracks))?;
+            }
+        }
+        let mut next = next;
+        next.next_clip_id = self.project.next_clip_id;
+        let previous = std::mem::replace(&mut self.project, next);
+        self.initial_seek = self.initial_seek.min(self.clip_duration());
+        if redo {
+            self.redo.pop();
+            self.undo.push(previous);
+        } else {
+            self.undo.pop();
+            self.redo.push(previous);
+        }
+        Ok(())
+    }
+
+    fn apply_command(&mut self, command: EngineCommand) -> Result<()> {
+        match command {
+            EngineCommand::Undo | EngineCommand::Redo => unreachable!(),
             EngineCommand::AddTrack { id, name, kind } => self.add_track(id, name, kind),
             EngineCommand::SetTrackKind(id, kind) => {
-                self.drain_recording();
                 let slot = self.slot(id)?;
                 if self.capture_pending == Some(slot) {
                     return Err("Stop recording before changing the track type".into());
@@ -267,7 +360,6 @@ impl Engine {
                 Ok(())
             }
             EngineCommand::Seek(seconds) => {
-                self.drain_recording();
                 if self.capture_pending.is_some() {
                     return Err("Stop recording before seeking".into());
                 }
@@ -328,22 +420,21 @@ impl Engine {
             EngineCommand::StartRecord => self.start_track_record(TrackId(1)),
             EngineCommand::StartTrackRecord(id) => self.start_track_record(id),
             EngineCommand::StopRecord => self.stop_capture(Control::StopRecord),
-            EngineCommand::LoadBeat(path) => self.load_beat(&path),
+            EngineCommand::LoadBeat(path) => self.load_clip(TrackId(0), &path),
             EngineCommand::ExportWav(path) => self.export_wav(&path),
             EngineCommand::UpdateVocalParams(params) => {
-                self.send_command(EngineCommand::SetTrackParams(TrackId(1), params))
+                self.apply_command(EngineCommand::SetTrackParams(TrackId(1), params))
             }
             EngineCommand::SetBeatGainDb(db) => {
-                self.send_command(EngineCommand::SetTrackGainDb(TrackId(0), db))
+                self.apply_command(EngineCommand::SetTrackGainDb(TrackId(0), db))
             }
             EngineCommand::SetVocalGainDb(db) => {
-                self.send_command(EngineCommand::SetTrackGainDb(TrackId(1), db))
+                self.apply_command(EngineCommand::SetTrackGainDb(TrackId(1), db))
             }
         }
     }
 
     fn start_track_record(&mut self, id: TrackId) -> Result<()> {
-        self.drain_recording();
         if self.capture_pending.is_some() {
             return Err("The previous capture is still active".into());
         }
@@ -364,6 +455,7 @@ impl Engine {
         renderer.frame_len = 0;
         active.start_input()?;
         active.send(Control::StartRecord(slot, Box::new(renderer)))?;
+        self.clips_before_capture = self.project.tracks[slot].as_ref().unwrap().clips.clone();
         self.capture_pending = Some(slot);
         Ok(())
     }
@@ -405,7 +497,6 @@ impl Engine {
     }
 
     fn remove_track(&mut self, id: TrackId) -> Result<()> {
-        self.drain_recording();
         let slot = self.slot(id)?;
         if self.capture_pending == Some(slot) {
             return Err("Stop recording before removing the track".into());
@@ -429,7 +520,10 @@ impl Engine {
 
     /// Update the effect order for both playback and offline export.
     pub fn set_chain_order(&mut self, order: [Device; 5]) -> Result<()> {
-        self.set_track_chain_order(TrackId(1), order)
+        self.send_command(EngineCommand::SetTrackOrder(
+            TrackId(1),
+            order.map(Device::id),
+        ))
     }
 
     fn set_track_chain_order(&mut self, id: TrackId, order: [Device; 5]) -> Result<()> {
@@ -513,7 +607,7 @@ impl Engine {
     }
 
     pub fn load_beat(&mut self, path: &Path) -> Result<()> {
-        self.load_clip(TrackId(0), path)
+        self.send_command(EngineCommand::LoadBeat(path.to_path_buf()))
     }
 
     pub fn project_snapshot(&mut self) -> ProjectSnapshot {
@@ -538,7 +632,7 @@ impl Engine {
                     })
                     .collect(),
                 params: track.settings.params,
-                order: track.settings.order.map(|device| device as u8),
+                order: track.settings.order.map(Device::id),
                 device_enabled: track.settings.device_enabled,
                 gain: track.settings.gain,
                 reverb_send: track.settings.reverb_send,
@@ -606,7 +700,6 @@ impl Engine {
     }
 
     fn editable_clip_slot(&mut self, id: TrackId) -> Result<usize> {
-        self.drain_recording();
         let slot = self.slot(id)?;
         if self.capture_pending == Some(slot) {
             return Err("Stop recording before editing this clip".into());
@@ -788,6 +881,7 @@ impl Engine {
     }
 
     fn drain_recording(&mut self) {
+        let capture_slot = self.capture_pending;
         if let Some(active) = &mut self.active {
             while let Ok(sample) = active.recorded.pop() {
                 let Some(slot) = self.capture_pending else {
@@ -828,6 +922,12 @@ impl Engine {
                 }
             }
         }
+        if let Some(slot) = capture_slot.filter(|_| self.capture_pending.is_none()) {
+            let mut previous = self.project.clone();
+            previous.tracks[slot].as_mut().unwrap().clips =
+                std::mem::take(&mut self.clips_before_capture);
+            self.remember(previous);
+        }
     }
 
     fn active_mut(&mut self) -> Result<&mut Active> {
@@ -866,8 +966,9 @@ impl Engine {
         let config = supported.config();
         let sample_rate = config.sample_rate.0;
         let capacity = sample_rate as usize * MAX_RECORD_SECONDS;
-        let (control, commands) = RingBuffer::new(64);
-        let (retired, reclaim) = RingBuffer::new(129);
+        const COMMAND_CAPACITY: usize = 64;
+        let (control, commands) = RingBuffer::new(COMMAND_CAPACITY);
+        let (retired, reclaim) = RingBuffer::new((COMMAND_CAPACITY + 1) * MAX_TRACKS);
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
         let (recorded, take) = RingBuffer::new(capacity + 64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
@@ -1023,6 +1124,34 @@ fn empty_snapshot() -> MeterSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_replays_project_edits_and_discards_redo_after_a_new_edit() {
+        let mut engine = Engine::new();
+        let id = TrackId(8);
+        engine
+            .send_command(EngineCommand::AddTrack {
+                id,
+                name: "Test".into(),
+                kind: TrackKind::Audio,
+            })
+            .unwrap();
+        engine.send_command(EngineCommand::SetTempo(96.0)).unwrap();
+        assert!(engine
+            .send_command(EngineCommand::SetTempo(f32::NAN))
+            .is_err());
+
+        engine.send_command(EngineCommand::Undo).unwrap();
+        assert_eq!(engine.project_snapshot().bpm, 128.0);
+        engine.send_command(EngineCommand::Undo).unwrap();
+        assert_eq!(engine.track_name(id), None);
+        engine.send_command(EngineCommand::Redo).unwrap();
+        assert_eq!(engine.track_name(id), Some("Test"));
+
+        engine.send_command(EngineCommand::SetTempo(110.0)).unwrap();
+        engine.send_command(EngineCommand::Redo).unwrap();
+        assert_eq!(engine.project_snapshot().bpm, 110.0);
+    }
 
     #[test]
     fn seeking_and_edits_follow_the_visible_clip() -> Result<()> {
