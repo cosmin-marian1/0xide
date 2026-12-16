@@ -7,17 +7,30 @@ impl OxideApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (space, rec, mute, solo, bypass, esc, del) = ctx.input(|i| {
+        let (undo, redo, space, rec, mute, solo, bypass, esc, del) = ctx.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let z = i.key_pressed(egui::Key::Z);
+            let y = i.key_pressed(egui::Key::Y);
             (
+                cmd && z && !i.modifiers.shift,
+                (cmd && z && i.modifiers.shift) || (cmd && y),
                 i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::R),
-                i.key_pressed(egui::Key::M),
-                i.key_pressed(egui::Key::S),
-                i.key_pressed(egui::Key::B),
+                !cmd && i.key_pressed(egui::Key::R),
+                !cmd && i.key_pressed(egui::Key::M),
+                !cmd && i.key_pressed(egui::Key::S),
+                !cmd && i.key_pressed(egui::Key::B),
                 i.key_pressed(egui::Key::Escape),
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
             )
         });
+        if undo {
+            self.undo();
+            return;
+        }
+        if redo {
+            self.redo();
+            return;
+        }
         if del {
             if self.clip_selection.is_some() {
                 self.delete_selected_range();

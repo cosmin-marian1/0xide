@@ -111,7 +111,9 @@ impl EngineBridge for MockEngineBridge {
             | EngineCommand::DeleteClipRange(_, _, _)
             | EngineCommand::SplitClip { .. }
             | EngineCommand::MoveClip { .. }
-            | EngineCommand::SetTempo(_) => {}
+            | EngineCommand::SetTempo(_)
+            | EngineCommand::Undo
+            | EngineCommand::Redo => {}
         }
         Ok(())
     }
@@ -541,6 +543,16 @@ impl OxideApp {
     pub(super) fn current_params_mut(&mut self) -> &mut VocalChainParams {
         let idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
         &mut self.tracks[idx].params
+    }
+
+    pub(super) fn undo(&mut self) {
+        self.send_engine(EngineCommand::Undo, Some("Undo".to_owned()));
+        self.sync_from_project_snapshot();
+    }
+
+    pub(super) fn redo(&mut self) {
+        self.send_engine(EngineCommand::Redo, Some("Redo".to_owned()));
+        self.sync_from_project_snapshot();
     }
 
     pub(super) fn track_id_at(&self, idx: usize) -> TrackId {

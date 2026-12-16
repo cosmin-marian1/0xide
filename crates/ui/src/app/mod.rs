@@ -494,6 +494,11 @@ mod tests {
         app.sync_from_project_snapshot();
         assert!((app.bpm - 142.5).abs() < 1e-4);
 
+        app.undo();
+        assert!((app.bpm - 128.0).abs() < 1e-4);
+        app.redo();
+        assert!((app.bpm - 142.5).abs() < 1e-4);
+
         let wav_path = std::env::temp_dir().join("oxide_f03_ui_test.wav");
         let data = vec![0u8; 48000 * 4 * 2]; // 2 seconds stereo 16-bit PCM
         let wav = make_wav(1, 2, 48000, 16, &data);

@@ -100,6 +100,15 @@ impl OxideApp {
             });
 
             ui.menu_button("Edit", |ui| {
+                if ui.button("Undo (Ctrl+Z)").clicked() {
+                    self.undo();
+                    ui.close_menu();
+                }
+                if ui.button("Redo (Ctrl+Y)").clicked() {
+                    self.redo();
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button("Split Clip at Playhead").clicked() {
                     self.split_clip_at_playhead(meters.playhead_sec);
                     ui.close_menu();
@@ -240,6 +249,8 @@ impl OxideApp {
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         for (key, desc) in [
+                            ("Ctrl + Z", "Undo"),
+                            ("Ctrl + Y / Ctrl + Shift + Z", "Redo"),
                             ("Space", "Play / Stop"),
                             ("R", "Record on selected VOC track"),
                             ("M", "Mute selected track"),
