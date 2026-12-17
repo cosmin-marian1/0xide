@@ -174,9 +174,41 @@ describe("ascii engine (port ascii_viz.rs)", () => {
     expect(spectrumCols(1000)).toBe(88);
   });
 
-  it("renderSpectrumGrid: 8 rânduri de cols, caractere valide, ultimul rând plin", () => {
+  it("renderSpectrumGrid: bare reale din spectru (64 bins) — nivel 1 umple toată coloana", () => {
     const state: AsciiState = { phase: 1.2, smoothEnergy: 0.9 };
-    const input = baseInput({ vocalPeakL: 0.4, beatPeakL: 0.6 });
+    const spectrum = new Array(64).fill(0);
+    spectrum[10] = 1;
+    spectrum[20] = 0.5;
+    const input = baseInput({ spectrum });
+    const grid = renderSpectrumGrid(state, input, 64, 8);
+    expect(grid).toHaveLength(8);
+    for (const line of grid) expect(line).toHaveLength(64);
+    // coloana 10 (bin 10 = 1.0): toate cele 8 rânduri, umbrită de sus în jos
+    expect(grid.map((line) => line[10]).join("")).toBe("@%#*+=-:");
+    // coloana 20 (bin 20 = 0.5): doar rândurile cu prag <= 0.5
+    expect(grid.slice(0, 4).every((line) => line[20] === " ")).toBe(true);
+    expect(grid.slice(4).every((line) => line[20] !== " ")).toBe(true);
+    // coloanele fără semnal rămân goale
+    expect(grid.every((line) => line[11] === " " && line[63] === " ")).toBe(true);
+  });
+
+  it("renderSpectrumGrid: spectru zerou = gol, valori invalide/în afara limitelor clampate", () => {
+    const state: AsciiState = { phase: 0, smoothEnergy: 0 };
+    const silent = new Array(64).fill(0);
+    silent[0] = 5;
+    silent[1] = -2;
+    silent[2] = Number.NaN;
+    const grid = renderSpectrumGrid(state, baseInput({ spectrum: silent }), 64, 4);
+    expect(grid[0][0]).toBe("@");
+    expect(grid[3][0]).toBe(":");
+    expect(grid.every((line) => line[1] === " " && line[2] === " " && line[3] === " ")).toBe(true);
+    // coloana care mapează bin 0 (5 → clamp 1) e plină
+    expect(grid.every((line) => line[0] !== " ")).toBe(true);
+  });
+
+  it("renderSpectrumGrid: fallback la formula originală fără spectrum", () => {
+    const state: AsciiState = { phase: 1.2, smoothEnergy: 0.9 };
+    const input = baseInput({ spectrum: undefined, vocalPeakL: 0.4, beatPeakL: 0.6 });
     const grid = renderSpectrumGrid(state, input, 32);
     expect(grid).toHaveLength(8);
     for (const line of grid) {
@@ -189,11 +221,10 @@ describe("ascii engine (port ascii_viz.rs)", () => {
   });
 
   it("renderSpectrumGrid: pragurile dau '#' la vârf, ':' în jos, spațiu sub prag", () => {
-    // peak mare → wave urcă peste praguri; verificăm că apar toate cele 3 simboluri
     const state: AsciiState = { phase: 0, smoothEnergy: 1 };
     const grid = renderSpectrumGrid(
       state,
-      baseInput({ vocalPeakL: 1, beatPeakL: 1 }),
+      baseInput({ spectrum: undefined, vocalPeakL: 1, beatPeakL: 1 }),
       64,
       8,
     );

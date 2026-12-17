@@ -135,7 +135,9 @@ export function spectrumCols(width: number): number {
   return Math.trunc(clamp((width - 28.0) / 7.0, 24, 88));
 }
 
-/** Grila ASCII Wave (threshold wave), cu aceeași formulă ca paint_spectrum. */
+export const SPECTRUM_SHADE = "@%#*+=-:";
+
+/** Grila ASCII Wave: bare verticale din spectrul FFT real (64 bins), cu fallback la formula originală. */
 export function renderSpectrumGrid(
   state: AsciiState,
   input: AsciiInput,
@@ -143,6 +145,33 @@ export function renderSpectrumGrid(
   rows = 8,
 ): string[] {
   const out: string[] = [];
+  const bins = input.spectrum;
+  if (bins && bins.length > 0) {
+    const levels: number[] = new Array(cols);
+    for (let c = 0; c < cols; c++) {
+      const idx = Math.min(bins.length - 1, Math.floor((c / cols) * bins.length));
+      const raw = bins[idx];
+      levels[c] = Number.isFinite(raw) ? clamp(raw, 0, 1) : 0;
+    }
+    for (let r = 0; r < rows; r++) {
+      const threshold = 1.0 - r / (rows - 1);
+      const shade =
+        SPECTRUM_SHADE[
+          Math.min(
+            SPECTRUM_SHADE.length - 1,
+            Math.round((r / (rows - 1)) * (SPECTRUM_SHADE.length - 1)),
+          )
+        ];
+      let line = "";
+      for (let c = 0; c < cols; c++) {
+        const level = levels[c];
+        line += level > 0.001 && level >= threshold ? shade : " ";
+      }
+      out.push(line);
+    }
+    return out;
+  }
+
   const peak = Math.max(vocalPeakLOf(input), beatPeakLOf(input));
   for (let r = 0; r < rows; r++) {
     const threshold = 1.0 - r / (rows - 1);
