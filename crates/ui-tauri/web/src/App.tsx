@@ -439,7 +439,7 @@ export function App() {
   ]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-transparent text-[var(--fg)]">
       <MenuBar
         theme={theme}
         dirty={dirty}

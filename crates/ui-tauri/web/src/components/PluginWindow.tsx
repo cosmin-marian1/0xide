@@ -163,7 +163,7 @@ export function PluginWindow() {
 
   if (loading) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg)] text-xs text-[var(--fg-2)]">
+      <div className="flex h-screen w-screen items-center justify-center bg-transparent text-xs text-[var(--fg-2)]">
         Se încarcă {meta.name}…
       </div>
     );
@@ -171,7 +171,7 @@ export function PluginWindow() {
 
   if (!track) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg)] p-4 text-xs text-[var(--fg-2)]">
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-transparent p-4 text-xs text-[var(--fg-2)]">
         <span>{error ?? "Pista nu a fost găsită."}</span>
         <button className="daw-btn px-2 py-1" onClick={closeWindow}>
           Închide
@@ -181,7 +181,7 @@ export function PluginWindow() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col gap-1.5 overflow-hidden bg-[var(--bg)] p-2.5 text-xs text-[var(--fg)]">
+    <div className="flex h-screen w-screen flex-col gap-1.5 overflow-hidden bg-transparent p-2.5 text-xs text-[var(--fg)]">
       <header className="glass-deep flex shrink-0 items-center gap-2 rounded border border-[var(--edge)] px-2 py-1.5">
         <span className="font-semibold text-[var(--fg)]">{meta.name}</span>
         <span className="text-[11px] text-[var(--fg-muted)]">{meta.subtitle}</span>
