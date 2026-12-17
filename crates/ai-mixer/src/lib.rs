@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use shared::{
     AiChatRequest, AiChatResponse, AiEngineerRequest, AiEngineerResponse, AiMixRequest,
     AiMixResponse, AudioAnalysisReport, AuxBus, ChainParamsPatch, ChatAction, ChatRole, ClipId,
-    EqBandPatch, MixAction, MixActionOp, ProjectContext, Provider, TrackId, TrackKind,
-    VocalChainParams, MAX_TRACKS,
+    EqBandPatch, MixAction, MixActionOp, PluginParamsInput, ProjectContext, Provider, TrackId,
+    TrackKind, VocalChainParams, MAX_TRACKS,
 };
 
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/v1";
@@ -90,14 +90,17 @@ Available actions (exact "op" names and field names; numbers are finite JSON num
 - {"op":"move_clip","clip":3,"target_track":2,"start_sec":4.0}
 - {"op":"trim_clip","track":0,"start_sec":1.0,"end_sec":12.0}          // trim the track's single clip; seconds are relative to clip start (0..dur_sec)
 - {"op":"delete_clip_range","track":0,"start_sec":1.0,"end_sec":2.5}   // delete a range from the track's single clip; seconds relative to clip start
-- {"op":"add_plugin","track":1,"kind":101,"params":[...]}              // 0xide Plugin Suite: kind 100..119; params optional (defaults used if omitted)
+- {"op":"add_plugin","track":1,"kind":101,"params":{"pressure":35,"speed":45}}   // 0xide Plugin Suite kind 100..119; params optional (defaults if omitted), object keyed by param names or full numeric array
 - {"op":"remove_plugin","track":1,"instance":1}
 - {"op":"reorder_plugins","track":1,"order":[2,1]}
 - {"op":"set_plugin_enabled","track":1,"instance":1,"enabled":false}
-- {"op":"set_plugin_params","track":1,"instance":1,"params":[...]}
+- {"op":"set_plugin_params","track":1,"instance":1,"params":{"output":60}}       // object overlays only named params on current values, or full numeric array
 - {"op":"reset_plugin","track":1,"instance":1}
 
 Rules:
+- You CAN and SHOULD add, remove, reorder, bypass, reset and configure Plugin Suite plugins with add_plugin / remove_plugin / reorder_plugins / set_plugin_enabled / set_plugin_params / reset_plugin whenever the user asks for a mix, effects or tone shaping. Do not only edit the legacy VocalChainParams.
+- The plugin catalog (kinds, names, use cases, parameter keys, defaults and ranges) is supplied in a separate system message. In track.plugins, each existing instance has id, kind, enabled and params in catalog order; use those exact instance ids for remove/set_plugin_params/etc.
+- For params prefer an object keyed by parameter key (e.g. {"pressure": 35, "output": 55}); omitted params keep defaults (add_plugin) or current values (set_plugin_params). A full numeric array in catalog order is also accepted.
 - Only act on tracks and clips that exist in the current project state (except add_track).
 - Omitted fields in set_chain_params / set_eq_band stay unchanged.
 - For questions or advice, return actions: [].
@@ -431,6 +434,10 @@ impl AiMixer {
         messages.push(ChatMessage::new("system", CHAT_SYSTEM_PROMPT));
         messages.push(ChatMessage::new(
             "system",
+            plugin_catalog_prompt_summary(),
+        ));
+        messages.push(ChatMessage::new(
+            "system",
             format!("Current 0xide project state (authoritative JSON): {project_json}"),
         ));
         for message in &req.messages {
@@ -666,14 +673,13 @@ impl AiMixer {
                         ));
                     }
                 }
-                let defaults = shared::plugins::default_params(*kind)
-                    .ok_or_else(|| format!("Rejected add_plugin: unknown plugin kind {kind}"))?;
-                if let Some(raw) = params {
-                    *raw = validate_plugin_params(*kind, raw)
-                        .map_err(|e| format!("Rejected add_plugin: {e}"))?;
-                } else {
-                    *params = Some(defaults);
+                let resolved = match params {
+                    Some(raw) => resolve_plugin_params(*kind, None, raw),
+                    None => shared::plugins::default_params(*kind)
+                        .ok_or_else(|| format!("unknown plugin kind {kind}")),
                 }
+                .map_err(|e| format!("Rejected add_plugin: {e}"))?;
+                *params = Some(PluginParamsInput::List(resolved));
             }
             ChatAction::RemovePlugin { track, instance }
             | ChatAction::SetPluginEnabled {
@@ -727,8 +733,9 @@ impl AiMixer {
                             track.0
                         )
                     })?;
-                *params = validate_plugin_params(inst.kind, params)
+                let resolved = resolve_plugin_params(inst.kind, Some(&inst.params), params)
                     .map_err(|e| format!("Rejected set_plugin_params: {e}"))?;
+                *params = PluginParamsInput::List(resolved);
             }
         }
         if let ChatAction::TrimClip {
@@ -1649,18 +1656,96 @@ impl AiMixer {
 
 /// Concise catalog summary of the 0xide Plugin Suite for AI system prompts.
 pub fn plugin_catalog_prompt_summary() -> String {
-    let mut out = String::from("0xide Plugin Suite catalog (kind: name [category] — use_cases):\n");
+    let mut out = String::from(
+        "0xide Plugin Suite catalog (kind: name [category] — use_cases; params key=default[min..max,taper]):\n",
+    );
     for desc in shared::plugins::PLUGIN_CATALOG {
         out.push_str(&format!(
-            "- {}: {} [{}] ({} params) — {}\n",
-            desc.kind,
-            desc.name,
-            desc.category,
-            desc.params.len(),
-            desc.use_cases
+            "- {}: {} [{}] — {}\n  params: ",
+            desc.kind, desc.name, desc.category, desc.use_cases
         ));
+        for (i, param) in desc.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(&format!(
+                "{}={}[{}..{},{}]",
+                param.key, param.default, param.min, param.max, param.taper
+            ));
+        }
+        out.push('\n');
     }
     out
+}
+
+/// Resolves an AI plugin parameter payload (full/partial numeric array or
+/// named object map) against the plugin kind descriptor. Missing entries keep
+/// `base` values (or descriptor defaults for a new instance); all values are
+/// clamped with the shared catalog rules.
+pub fn resolve_plugin_params(
+    kind: u16,
+    base: Option<&[f32]>,
+    input: &PluginParamsInput,
+) -> Result<Vec<f32>, String> {
+    let desc =
+        shared::plugins::descriptor(kind).ok_or_else(|| format!("unknown plugin kind {kind}"))?;
+    let len = desc.params.len();
+    let mut values: Vec<f32> = match base {
+        Some(existing) if existing.len() == len => existing.to_vec(),
+        Some(_) => {
+            return Err(format!(
+                "existing params for {} have the wrong length",
+                desc.name
+            ))
+        }
+        None => shared::plugins::default_params(kind)
+            .ok_or_else(|| format!("unknown plugin kind {kind}"))?,
+    };
+    match input {
+        PluginParamsInput::List(list) => {
+            if list.len() > len {
+                return Err(format!(
+                    "too many params for {} ({} > {len})",
+                    desc.name,
+                    list.len()
+                ));
+            }
+            for (slot, &value) in list.iter().enumerate() {
+                values[slot] = value;
+            }
+        }
+        PluginParamsInput::Map(map) => {
+            for (key, &value) in map {
+                let normalized = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+                let index = desc
+                    .params
+                    .iter()
+                    .position(|p| {
+                        p.key.eq_ignore_ascii_case(&normalized)
+                            || p.name
+                                .to_ascii_lowercase()
+                                .replace([' ', '-'], "_")
+                                == normalized
+                    })
+                    .or_else(|| key.trim().parse::<usize>().ok().filter(|&i| i < len))
+                    .ok_or_else(|| {
+                        let valid: Vec<&str> =
+                            desc.params.iter().map(|p| p.key).collect();
+                        format!(
+                            "unknown param '{key}' for {} (valid: {})",
+                            desc.name,
+                            valid.join(", ")
+                        )
+                    })?;
+                values[index] = value;
+            }
+        }
+    }
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err(format!("non-finite parameter value for {}", desc.name));
+    }
+    shared::plugins::clamp_params(kind, &values)
+        .ok_or_else(|| format!("unknown plugin kind {kind}"))
 }
 
 /// Validates and clamps a plugin parameter vector against the shared catalog descriptor.
@@ -1692,7 +1777,80 @@ mod plugin_suite_ai_tests {
         assert!(summary.contains("100: Pitch Correct"));
         assert!(summary.contains("114: Baxandall"));
         assert!(summary.contains("119: ADT"));
-        assert_eq!(summary.lines().count(), 21);
+        assert!(summary.contains("pressure=0[0..100,linear]"));
+        assert_eq!(summary.lines().count(), 41);
+        assert!(CHAT_SYSTEM_PROMPT.contains("add_plugin"));
+        assert!(CHAT_SYSTEM_PROMPT.contains("set_plugin_params"));
+    }
+
+    #[test]
+    fn parses_and_validates_named_plugin_param_maps() {
+        let raw = r#"{
+          "reply": "Added Pressure5 and tweaked it.",
+          "actions": [
+            {"op":"add_plugin","track":0,"kind":101,"params":{"Pressure":35,"speed":45,"bogus":1}},
+            {"op":"add_plugin","track":0,"kind":101,"params":{"pressure":35,"speed":45}},
+            {"op":"set_plugin_params","track":0,"instance":1,"params":{"output":60}}
+          ]
+        }"#;
+        let parsed = AiMixer::parse_chat_json(raw).expect("map params should deserialize");
+        let mut project = shared::ProjectContext {
+            bpm: 120.0,
+            tracks: vec![shared::ProjectTrackContext {
+                id: TrackId(0),
+                name: "Beat".into(),
+                kind: TrackKind::Audio,
+                enabled: true,
+                mute: false,
+                solo: false,
+                gain_db: 1.0,
+                reverb_send: 0.0,
+                delay_send: 0.0,
+                params: VocalChainParams::default(),
+                order: [0, 1, 2, 3, 4],
+                device_enabled: [false; 7],
+                plugins: vec![shared::plugins::PluginInstanceSettings {
+                    id: 1,
+                    kind: shared::plugins::PLUGIN_KIND_PRESSURE5,
+                    enabled: true,
+                    params: shared::plugins::default_params(
+                        shared::plugins::PLUGIN_KIND_PRESSURE5,
+                    )
+                    .unwrap(),
+                }],
+                clips: vec![],
+                analysis: None,
+            }],
+        };
+        let (accepted, rejected) = AiMixer::validate_chat_actions(parsed.actions, &project);
+        assert_eq!(rejected.len(), 1, "unknown param key should reject only its action");
+        assert_eq!(accepted.len(), 2);
+        match &accepted[0] {
+            ChatAction::AddPlugin {
+                params: Some(PluginParamsInput::List(values)),
+                ..
+            } => {
+                assert_eq!(values[0], 35.0);
+                assert_eq!(values[1], 45.0);
+                assert_eq!(values.len(), 6);
+            }
+            other => panic!("expected normalized add_plugin list, got {other:?}"),
+        }
+        match &accepted[1] {
+            ChatAction::SetPluginParams {
+                params: PluginParamsInput::List(values),
+                ..
+            } => {
+                // Pressure5 output is param index 4; existing other params kept.
+                assert_eq!(values[4], 60.0);
+                assert_eq!(values[0], 0.0);
+            }
+            other => panic!("expected normalized set_plugin_params list, got {other:?}"),
+        }
+        let json = serde_json::to_value(&accepted[0]).unwrap();
+        assert!(json["params"].is_array(), "response params must be a numeric array");
+        // Keep project mutable check unused warning away in future changes.
+        project.bpm = 120.0;
     }
 
     #[test]

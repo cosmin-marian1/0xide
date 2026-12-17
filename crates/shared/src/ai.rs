@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AudioAnalysisReport, AuxBus, TrackId, TrackKind, VocalChainParams};
@@ -152,6 +154,17 @@ pub struct ChainParamsPatch {
     pub limiter_ceiling_db: Option<f32>,
 }
 
+/// Plugin parameter payload accepted from the AI model. Models sometimes return
+/// a full numeric array in catalog order and sometimes a named object keyed by
+/// descriptor parameter keys; both are accepted and normalized to `List` during
+/// validation before the action reaches the UI/engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PluginParamsInput {
+    List(Vec<f32>),
+    Map(BTreeMap<String, f32>),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChatAction {
@@ -249,7 +262,7 @@ pub enum ChatAction {
         track: TrackId,
         kind: u16,
         #[serde(default)]
-        params: Option<Vec<f32>>,
+        params: Option<PluginParamsInput>,
     },
     RemovePlugin {
         track: TrackId,
@@ -267,7 +280,7 @@ pub enum ChatAction {
     SetPluginParams {
         track: TrackId,
         instance: crate::plugins::PluginInstanceId,
-        params: Vec<f32>,
+        params: PluginParamsInput,
     },
     ResetPlugin {
         track: TrackId,

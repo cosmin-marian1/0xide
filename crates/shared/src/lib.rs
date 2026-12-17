@@ -6,8 +6,8 @@ pub mod params;
 pub use ai::{
     AiChatMessage, AiChatRequest, AiChatResponse, AiEngineerRequest, AiEngineerResponse,
     AiMixRequest, AiMixResponse, ChainParamsPatch, ChatAction, ChatRole, EqBandPatch, MixAction,
-    MixActionOp, ProjectClipContext, ProjectContext, ProjectTrackContext, Provider,
-    TrackAnalysisEntry,
+    MixActionOp, PluginParamsInput, ProjectClipContext, ProjectContext, ProjectTrackContext,
+    Provider, TrackAnalysisEntry,
 };
 pub use analysis::AudioAnalysisReport;
 pub use engine::{
