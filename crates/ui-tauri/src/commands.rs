@@ -49,8 +49,8 @@ pub async fn eq_response(
     let frequencies_hz: Vec<_> = (0..=160)
         .map(|index| 20.0 * 1000_f32.powf(index as f32 / 160.0))
         .collect();
-    let gain_db = if enabled {
-        dsp::eq_response_db(&params, sample_rate as f32, &frequencies_hz)
+    let gain_db = if enabled && !params.bypass {
+        dsp::eq_response_db(&params.clamped(), sample_rate as f32, &frequencies_hz)
     } else {
         vec![0.0; frequencies_hz.len()]
     };
