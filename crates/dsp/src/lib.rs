@@ -21,6 +21,7 @@ mod envelope;
 mod eq_response;
 mod gate;
 mod limiter;
+pub mod plugins;
 pub mod presets;
 mod reverb;
 mod sat;
