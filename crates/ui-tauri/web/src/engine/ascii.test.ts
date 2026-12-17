@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   SHADE_RAMP,
+  SPECTRUM_TICKS,
   TAU,
   asciiBar,
+  frequencyToColumn,
   initialAsciiState,
   renderPlanetGrid,
   renderReadout,
@@ -279,5 +281,41 @@ describe("ascii engine (port ascii_viz.rs)", () => {
         "PHASE  1.50 rad",
       ].join("\n"),
     );
+  });
+
+  it("frequencyToColumn: scală log 20 Hz–20 kHz + ticks ordonate", () => {
+    expect(frequencyToColumn(20, 64)).toBeCloseTo(0, 9);
+    expect(frequencyToColumn(20_000, 64)).toBeCloseTo(64, 9);
+    expect(frequencyToColumn(2_000, 60)).toBeCloseTo(40, 9);
+    expect(frequencyToColumn(5, 64)).toBe(0);
+    expect(frequencyToColumn(50_000, 64)).toBe(64);
+    expect(SPECTRUM_TICKS.map((t) => t.label)).toEqual([
+      "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k",
+    ]);
+    for (let i = 1; i < SPECTRUM_TICKS.length; i++) {
+      expect(SPECTRUM_TICKS[i].hz).toBeGreaterThan(SPECTRUM_TICKS[i - 1].hz);
+    }
+  });
+
+  it("renderSpectrumGrid: peak-hold desenează '^' deasupra barei pe același bin", () => {
+    const state: AsciiState = { phase: 0, smoothEnergy: 0 };
+    const spectrum = new Array(64).fill(0);
+    const peaks = new Array(64).fill(0);
+    spectrum[10] = 0.4;
+    peaks[10] = 0.8;
+    const grid = renderSpectrumGrid(
+      state,
+      baseInput({ spectrum }),
+      64,
+      8,
+      peaks,
+    );
+    // peak 0.8 → rândul 1 (prag 0.857 > 0.4, deci celula e goală → marker)
+    expect(grid[1][10]).toBe("^");
+    // bara umple rândurile cu prag <= 0.4 (5..7)
+    expect(grid.slice(2, 5).every((line) => line[10] === " ")).toBe(true);
+    expect(grid.slice(5).every((line) => line[10] !== " ")).toBe(true);
+    // restul coloanelor rămân goale
+    expect(grid.every((line) => line[11] === " ")).toBe(true);
   });
 });

@@ -136,6 +136,27 @@ export function spectrumCols(width: number): number {
 }
 
 export const SPECTRUM_SHADE = "@%#*+=-:";
+export const SPECTRUM_MIN_HZ = 20;
+export const SPECTRUM_MAX_HZ = 20_000;
+export const SPECTRUM_TICKS: readonly { hz: number; label: string }[] = [
+  { hz: 20, label: "20" },
+  { hz: 50, label: "50" },
+  { hz: 100, label: "100" },
+  { hz: 200, label: "200" },
+  { hz: 500, label: "500" },
+  { hz: 1_000, label: "1k" },
+  { hz: 2_000, label: "2k" },
+  { hz: 5_000, label: "5k" },
+  { hz: 10_000, label: "10k" },
+  { hz: 20_000, label: "20k" },
+];
+
+/** Coloana (0..cols) pentru o frecvență, pe scara logaritmică a analizorului 20 Hz–20 kHz. */
+export function frequencyToColumn(hz: number, cols: number): number {
+  const clamped = clamp(hz, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ);
+  const ratio = Math.log(SPECTRUM_MAX_HZ / SPECTRUM_MIN_HZ);
+  return (Math.log(clamped / SPECTRUM_MIN_HZ) / ratio) * cols;
+}
 
 /** Grila ASCII Wave: bare verticale din spectrul FFT real (64 bins), cu fallback la formula originală. */
 export function renderSpectrumGrid(
@@ -143,15 +164,19 @@ export function renderSpectrumGrid(
   input: AsciiInput,
   cols: number,
   rows = 8,
+  peaks?: readonly number[],
 ): string[] {
   const out: string[] = [];
   const bins = input.spectrum;
   if (bins && bins.length > 0) {
     const levels: number[] = new Array(cols);
+    const peakLevels: number[] = new Array(cols);
     for (let c = 0; c < cols; c++) {
       const idx = Math.min(bins.length - 1, Math.floor((c / cols) * bins.length));
       const raw = bins[idx];
       levels[c] = Number.isFinite(raw) ? clamp(raw, 0, 1) : 0;
+      const peak = peaks && idx < peaks.length ? peaks[idx] : 0;
+      peakLevels[c] = Number.isFinite(peak) ? clamp(peak, 0, 1) : 0;
     }
     for (let r = 0; r < rows; r++) {
       const threshold = 1.0 - r / (rows - 1);
@@ -165,7 +190,16 @@ export function renderSpectrumGrid(
       let line = "";
       for (let c = 0; c < cols; c++) {
         const level = levels[c];
-        line += level > 0.001 && level >= threshold ? shade : " ";
+        const peak = peakLevels[c];
+        const peakRow =
+          Math.min(rows - 1, Math.max(0, Math.floor((1 - peak) * (rows - 1))));
+        if (level > 0.001 && level >= threshold) {
+          line += shade;
+        } else if (peak > 0.001 && peak > level + 0.001 && r === peakRow) {
+          line += "^";
+        } else {
+          line += " ";
+        }
       }
       out.push(line);
     }
