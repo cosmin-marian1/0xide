@@ -102,7 +102,6 @@ diff preview.
 │   ├── dsp/           # vocal chain, biquads, analyzer (EBU R128), FFT spectrum, EQ response
 │   ├── audio-engine/  # lock-free playback/record/render graph, clips, undo/redo, .0x project
 │   ├── ai-mixer/      # Ollama / OpenAI-compatible client, clamping, offline fallback
-│   ├── ui/            # legacy egui UI kept as reference during migration
 │   └── ui-tauri/      # Tauri v2 shell + React/TypeScript web UI (active app)
 └── plan/              # roadmap, contracts, QA notes and migration history
 ```
@@ -117,9 +116,6 @@ diff preview.
   channels for meters/FFT at 30 Hz.
 - **Web UI**: React 19 + TypeScript + Vite + Tailwind v4; canvas/SVG visualizers; no
   runtime UI framework dependencies.
-
-> The legacy `egui` interface in `crates/ui` is kept in the workspace while the Tauri
-> UI is the active app.
 
 ---
 

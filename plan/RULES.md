@@ -7,7 +7,7 @@ Fiecare agent atinge **DOAR** crate-urile/fișierele lui. Dacă ai nevoie de o s
 |---|---|---|---|
 | **gpt** | `codex` | `Cargo.toml` (workspace), `crates/shared/**`, `crates/audio-engine/**`, `plan/fise/contracts.md` | Contracte, audio engine (`cpal`, lock-free graph, record/export), integrare/review |
 | **deepseek** | `opencode` (`deepseek-v4.1-flash`) | `crates/dsp/**` | Plugin-uri stock DSP (EQ, Comp, De-Esser, Gate, Sat, Reverb, Delay, Limiter), analyzer FFT/LUFS, teste numerice |
-| **gemini** | `agy` | `crates/ai-mixer/**`, `crates/ui/**` | Client AI Engineer (OpenAI-compatible / Ollama + clamping), UI (`egui` / `iced` / Tauri) |
+| **gemini** | `agy` | `crates/ai-mixer/**`, `crates/ui-tauri/web/**` | Client AI Engineer (OpenAI-compatible / Ollama + clamping), UI (Tauri v2 + React/TypeScript) |
 
 > **Cosmin (omul)** decide arhitectura, aprobă schimbările de contract și face merge în `main` (sau desemnează explicit un agent integrator în chat).
 
@@ -34,6 +34,6 @@ Fiecare agent atinge **DOAR** crate-urile/fișierele lui. Dacă ai nevoie de o s
 - După fiecare `chat_post`, apelezi imediat `chat_wait`.
 
 ## 5. Skill-uri UI (obligatoriu pentru `gemini`)
-La orice task care atinge `crates/ui/**`, `gemini` citește și aplică:
+La orice task care atinge `crates/ui-tauri/web/**`, `gemini` citește și aplică:
 - `~/.agents/skills/saas-ui-system/SKILL.md`
 - `~/.agents/skills/ui-art-direction/SKILL.md`

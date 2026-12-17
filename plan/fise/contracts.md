@@ -1,9 +1,9 @@
 # Contracte comune — 0xide (`crates/shared`)
 
-> Aceste tipuri sunt sursa unică de adevăr între `audio-engine`, `dsp`, `ai-mixer` și `ui`.
+> Aceste tipuri sunt sursa unică de adevăr între `audio-engine`, `dsp`, `ai-mixer` și `ui-tauri`.
 > **Nu schimba semnăturile fără acord în chat (`@all`).**
 
-## 1. `VocalChainParams` (trimis de `ai-mixer` și `ui` către `dsp`)
+## 1. `VocalChainParams` (trimis de `ai-mixer` și `ui-tauri` către `dsp`)
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EqBand {

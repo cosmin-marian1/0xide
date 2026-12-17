@@ -8,7 +8,7 @@
 ## 0. Sumar executiv
 
 - **Orchestrare**: groupchat, 3 agenți — `@gpt` (codex), `@deepseek` (opencode), `@gemini` (agy). Protocol în `plan/RULES.md`.
-- **UI**: `egui` (immediate-mode, native, un singur binar — ideal pentru metere real-time și knob-uri DSP).
+- **UI**: Tauri v2 + React/TypeScript (Liquid Glass); UI-ul legacy `egui` a fost eliminat (task T1).
 - **7 taskuri V0.1** (`#1`–`#7`), organizate în valuri de paralelizare, grupate în **6 milestone-uri (M0–M6)**.
 - **Sursa unică de adevăr între crate-uri**: `plan/fise/contracts.md` (tipurile `shared`).
 
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | **gpt** | `codex` | `Cargo.toml` (workspace), `crates/shared/**`, `crates/audio-engine/**`, `plan/fise/contracts.md`, `plan/qa/bugs.md` | Contracte, audio engine (`cpal`, record/export), integrare finală + QA |
 | **deepseek** | `opencode` | `crates/dsp/**` | Lanț DSP stock (EQ, Comp, De-Esser, Gate, Sat, Limiter), analyzer FFT/LUFS, teste numerice |
-| **gemini** | `agy` | `crates/ai-mixer/**`, `crates/ui/**` | Client AI Engineer (API + Ollama + clamping), UI (`egui`) |
+| **gemini** | `agy` | `crates/ai-mixer/**`, `crates/ui-tauri/web/**` | Client AI Engineer (API + Ollama + clamping), UI (Tauri v2 + React/TypeScript) |
 
 **Graful crate-urilor** (dependențe într-o singură direcție, fără cicluri):
 
@@ -30,7 +30,7 @@ shared (serde)                    ← fără dependențe interne
    ├── dsp (realfft, ebur128)     ← depinde de shared (VocalChainParams, AudioAnalysisReport)
    ├── audio-engine (cpal, hound/symphonia, rtrb, triple-buffer) ← depinde de shared + dsp
    ├── ai-mixer (reqwest, serde_json)                            ← depinde de shared + dsp (tipuri)
-   └── ui (eframe/egui)          ← depinde de shared + dsp + audio-engine + ai-mixer
+   └── ui-tauri (Tauri v2 + React/TS) ← depinde de shared + dsp + audio-engine + ai-mixer
 ```
 
 > `ui` nu atinge niciodată `audio-engine`/`ai-mixer`/`dsp` pe thread-ul audio direct; comunică prin `EngineCommand` (trimis, lock-free) și `MeterSnapshot` (citit, `triple_buffer`).

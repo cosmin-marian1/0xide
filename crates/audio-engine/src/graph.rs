@@ -712,7 +712,7 @@ mod tests {
         let mut ramp = [0.0_f32; 480];
         graph.render(&mut ramp, 2);
         assert!((ramp[0] - 0.5 * (239.0 / 240.0)).abs() < 1e-6);
-        assert!(ramp.chunks_exact(2).all(|frame| frame[0] == frame[1]));
+        assert!(ramp.as_chunks::<2>().0.iter().all(|frame| frame[0] == frame[1]));
         assert!(ramp.iter().is_sorted_by(|a, b| a >= b));
         assert_eq!(ramp[478..], [0.0, 0.0]);
     }

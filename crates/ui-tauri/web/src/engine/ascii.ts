@@ -1,4 +1,4 @@
-// Port pur al matematicii din `crates/ui/src/ascii_viz.rs` (fără DOM/canvas).
+// Matematică ASCII pură pentru vizualizatorul planetă/spectru (fără DOM/canvas).
 // Interfață convenită cu UI: `stepAsciiState` (bucla rAF) + grid-uri de caractere.
 
 export const SHADE_RAMP = " .:-=+*#%@";
