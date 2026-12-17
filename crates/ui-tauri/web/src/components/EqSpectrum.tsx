@@ -6,6 +6,8 @@ interface EqSpectrumProps {
   params: VocalChainParams;
   eqEnabled: boolean;
   onChangeParams: (next: VocalChainParams) => void;
+  selectedBand?: number;
+  onSelectBand?: (index: number) => void;
 }
 
 const WIDTH = 520;
@@ -23,7 +25,13 @@ function gainY(db: number): number {
   return (18 - gain) / 36 * HEIGHT;
 }
 
-export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProps) {
+export function EqSpectrum({
+  params,
+  eqEnabled,
+  onChangeParams,
+  selectedBand,
+  onSelectBand,
+}: EqSpectrumProps) {
   const { spectrum, sample_rate } = useTelemetry();
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ index: number; pointer: number; draft?: VocalChainParams } | null>(null);
@@ -81,7 +89,7 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
     <div className="relative h-full min-h-32 w-full overflow-hidden rounded bg-[var(--bg)]">
       <svg
         ref={svgRef}
-        viewBox={`-28 -8 ${WIDTH + 56} ${HEIGHT + 28}`}
+        viewBox="-36 -12 588 160"
         preserveAspectRatio="none"
         className="block h-full w-full select-none touch-none"
         aria-label="Analizor de spectru și egalizator"
@@ -101,14 +109,12 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
         onPointerCancel={(event) => finishDrag(event.pointerId, false)}
         onLostPointerCapture={(event) => finishDrag(event.pointerId, false)}
       >
-        <text x={3} y={-2} fill="var(--positive)" fontSize="7.5">Spectru master (dBFS)</text>
-        <text x={WIDTH - 3} y={-2} textAnchor="end" fill="var(--acc)" fontSize="7.5">EQ pistă (dB)</text>
         {FREQ_TICKS.map((frequency) => {
           const x = frequencyX(frequency);
           return (
             <g key={frequency}>
               <line x1={x} x2={x} y1={0} y2={HEIGHT} stroke="var(--edge)" vectorEffect="non-scaling-stroke" />
-              <text x={x} y={HEIGHT + 12} textAnchor="middle" fill="var(--fg-2)" fontSize="8">
+              <text x={x} y={HEIGHT + 16} textAnchor="middle" fill="var(--fg-2)" fontSize="10">
                 {frequency >= 1000 ? `${frequency / 1000}k` : frequency}
               </text>
             </g>
@@ -119,12 +125,12 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
           return (
             <g key={db}>
               <line x1={0} x2={WIDTH} y1={y} y2={y} stroke="var(--edge)" vectorEffect="non-scaling-stroke" />
-              <text x={-5} y={y + 3} textAnchor="end" fill="var(--fg-2)" fontSize="8">{db}</text>
+              <text x={-8} y={y + 3.5} textAnchor="end" fill="var(--fg-2)" fontSize="10">{db}</text>
             </g>
           );
         })}
         {EQ_TICKS.map((db) => (
-          <text key={db} x={WIDTH + 5} y={gainY(db) + 3} fill="var(--acc)" fontSize="8">
+          <text key={db} x={WIDTH + 8} y={gainY(db) + 3.5} fill="var(--acc)" fontSize="10">
             {db > 0 ? `+${db}` : db}
           </text>
         ))}
@@ -164,6 +170,7 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
               className="cursor-grab focus-visible:outline focus-visible:outline-[var(--acc)] active:cursor-grabbing"
               onPointerDown={(event) => {
                 if (event.button !== 0 || drag.current) return;
+                onSelectBand?.(index);
                 event.currentTarget.focus();
                 event.currentTarget.setPointerCapture(event.pointerId);
                 drag.current = { index, pointer: event.pointerId };
@@ -181,8 +188,12 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
                 }
               }}
             >
-              <circle cx={x} cy={y} r={5} fill={band.enabled ? "var(--acc)" : "var(--glass)"} stroke="var(--acc)" />
-              <text x={x} y={y + 2.5} textAnchor="middle" fill={band.enabled ? "var(--bg)" : "var(--fg)"} fontSize="7" className="pointer-events-none">
+              {selectedBand === index && (
+                <circle cx={x} cy={y} r={12} fill="none" stroke="var(--acc)" strokeWidth={1.4} opacity={0.65} />
+              )}
+              <circle cx={x} cy={y} r={7.5} fill={band.enabled ? "var(--acc)" : "var(--glass)"} stroke="var(--acc)" strokeWidth={1.2} />
+              <circle cx={x} cy={y} r={16} fill="transparent" />
+              <text x={x} y={y + 3.1} textAnchor="middle" fill={band.enabled ? "var(--bg)" : "var(--fg)"} fontSize="9.5" fontWeight="600" className="pointer-events-none">
                 {index + 1}
               </text>
             </g>

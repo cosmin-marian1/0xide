@@ -665,7 +665,7 @@ export function Rack({
                   key={key}
                   role="dialog"
                   aria-label={`${meta.name} — ${winTrack.name}`}
-                  className="glass-panel fixed flex max-h-[calc(100vh-16px)] flex-col gap-2 overflow-hidden rounded-xl p-2.5 text-xs"
+                  className="plugin-window glass-panel fixed flex max-h-[calc(100vh-16px)] flex-col gap-2 overflow-hidden rounded-xl p-2.5 text-xs"
                   style={{ left: win.x, top: win.y, width, zIndex: win.z }}
                   onPointerDown={() => focusFloatingWindow(win.trackId, win.deviceId)}
                 >

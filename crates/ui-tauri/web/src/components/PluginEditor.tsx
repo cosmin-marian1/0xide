@@ -153,43 +153,15 @@ export function PluginEditor({
         <div className="flex flex-col gap-2">
           <div
             className="w-full overflow-hidden rounded border border-[var(--edge)]"
-            style={{ aspectRatio: "576 / 148" }}
+            style={{ aspectRatio: "588 / 160" }}
           >
             <EqSpectrum
               params={p}
               eqEnabled={enabled}
               onChangeParams={onChangeParams}
+              selectedBand={selectedBand}
+              onSelectBand={onSelectBand}
             />
-          </div>
-          <div className="grid grid-cols-6 gap-1">
-            {p.eq_bands.map((b, i) => (
-              <button
-                key={i}
-                className={`flex items-center justify-between rounded border px-1.5 py-1 text-[10px] ${
-                  selectedBand === i
-                    ? "border-[var(--acc)] bg-[var(--acc-soft)]"
-                    : "border-[var(--edge)]"
-                }`}
-                onClick={() => onSelectBand(i)}
-                title={`Selectează banda ${i + 1}`}
-              >
-                <span
-                  className={`font-mono-num font-semibold ${
-                    b.enabled ? "text-[var(--acc)]" : "text-[var(--fg-muted)] line-through"
-                  }`}
-                >
-                  B{i + 1}
-                </span>
-                <span className="font-mono-num text-[var(--fg-2)]">
-                  {b.freq_hz >= 1000
-                    ? `${(b.freq_hz / 1000).toFixed(1)}k`
-                    : `${Math.round(b.freq_hz)}`}
-                </span>
-                <span className="font-mono-num text-[var(--fg)]">
-                  {b.gain_db > 0 ? `+${b.gain_db.toFixed(1)}` : b.gain_db.toFixed(1)}
-                </span>
-              </button>
-            ))}
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             <LogFreqSlider
