@@ -168,7 +168,8 @@ pub struct AiMixer {
 #[derive(Serialize)]
 struct ChatCompletionRequest<'a> {
     model: &'a str,
-    temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
     messages: Vec<ChatMessage>,
 }
 
@@ -351,6 +352,13 @@ impl AiMixer {
             default_model
         } else {
             model.trim()
+        };
+        let temperature = match provider {
+            // New OpenAI models (e.g. GPT-5/6/o-series) reject custom temperature
+            // values and only accept the omitted default. OpenAI-compatible
+            // servers also treat temperature as optional, so omit it there.
+            Provider::OpenAiCompatible => None,
+            Provider::Ollama => Some(temperature),
         };
         let body = ChatCompletionRequest {
             model,
@@ -1528,6 +1536,10 @@ mod tests {
         assert!(!body.contains("secret-test-key"));
         assert!(body.contains("Current 0xide project state"));
         assert!(body.contains("Beat"));
+        assert!(
+            !body.contains("\"temperature\""),
+            "OpenAI-compatible requests must omit temperature for GPT-5/6/o-series compatibility"
+        );
     }
 }
 
