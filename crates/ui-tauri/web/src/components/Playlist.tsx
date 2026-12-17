@@ -109,21 +109,25 @@ export function Playlist({
   const [dragClip, setDragClip] = useState<{ clipId: ClipId; offsetSec: number } | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(1200);
+  const [trackHeaderWidth, setTrackHeaderWidth] = useState(176);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const trackHeaderRef = useRef<HTMLDivElement>(null);
 
   const minDuration = Math.max(32, playheadSec + 2);
   const totalSecs = Math.max(minDuration, ...tracks.flatMap((track) =>
     track.clips.map((clip) => clip.start_sec + clip.dur_sec + 2),
   ));
-  const timelineWidth = totalSecs * pxPerSec;
+  const viewWidth = Math.max(1, viewportWidth - trackHeaderWidth);
+  const timelineWidth = Math.max(totalSecs * pxPerSec, viewWidth);
+  const timelineHeight = 24 + tracks.length * 64;
   const beatSec = 60 / Math.max(40, bpm);
   const barPx = beatSec * 4 * pxPerSec;
-  const barCount = Math.ceil(totalSecs / (beatSec * 4));
+  const barCount = Math.ceil(timelineWidth / barPx);
   const hasAnyClips = tracks.some((t) => t.clips.length > 0);
 
   // Viewport-bounded window (prevents >32767px Cairo surfaces on Wayland/WebKitGTK)
   const visibleLeft = Math.max(0, scrollLeft - 120);
-  const visibleRight = Math.min(timelineWidth, scrollLeft + viewportWidth + 120);
+  const visibleRight = Math.min(timelineWidth, scrollLeft + viewWidth + 120);
   const visibleWidth = Math.max(1, visibleRight - visibleLeft);
   const liveWidth = liveWaveform
     ? Math.max(24, liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate) * pxPerSec)
@@ -141,11 +145,13 @@ export function Playlist({
     if (!viewport) return;
     const syncMetrics = () => {
       setViewportWidth(viewport.clientWidth || 1200);
+      setTrackHeaderWidth(trackHeaderRef.current?.offsetWidth || 176);
       setScrollLeft(viewport.scrollLeft);
     };
     syncMetrics();
     const ro = new ResizeObserver(syncMetrics);
     ro.observe(viewport);
+    if (trackHeaderRef.current) ro.observe(trackHeaderRef.current);
     const onScroll = () => setScrollLeft(viewport.scrollLeft);
     viewport.addEventListener("scroll", onScroll, { passive: true });
     const zoomWithWheel = (event: WheelEvent) => {
@@ -210,8 +216,12 @@ export function Playlist({
         className="flex min-h-0 flex-1 overflow-auto"
       >
         {/* Track headers */}
-        <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--bg)]">
-          <div className="h-6 border-b border-[var(--edge)] px-2 text-[10px] leading-6 text-[var(--fg-2)]">
+        <div
+          ref={trackHeaderRef}
+          className="sticky left-0 z-30 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--bg)]"
+          style={{ minHeight: timelineHeight }}
+        >
+          <div className="sticky top-0 z-10 h-6 shrink-0 border-b border-[var(--edge)] bg-[var(--glass-deep)] px-2 text-[10px] leading-6 text-[var(--fg-2)]">
             Tracks ({tracks.length})
           </div>
           {tracks.map((track) => {
@@ -220,7 +230,7 @@ export function Playlist({
               <div
                 key={track.id}
                 onClick={() => onSelectTrack(track.id)}
-                className={`flex h-16 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs ${
+                className={`flex h-16 shrink-0 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs ${
                   selected ? "bg-[var(--acc-soft)]" : ""
                 }`}
               >
@@ -274,10 +284,10 @@ export function Playlist({
         </div>
 
         {/* Timeline lanes */}
-        <div className="relative shrink-0" style={{ width: timelineWidth }}>
+        <div className="relative shrink-0" style={{ width: timelineWidth, minHeight: timelineHeight }}>
           {/* Ruler */}
           <div
-            className="relative h-6 cursor-pointer border-b border-[var(--edge)] bg-[var(--glass-deep)]"
+            className="sticky top-0 z-20 h-6 cursor-pointer border-b border-[var(--edge)] bg-[var(--glass-deep)]"
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const rawSec = (e.clientX - rect.left) / pxPerSec;
@@ -448,7 +458,7 @@ export function Playlist({
 
           {/* Playhead */}
           <div
-            className="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-[var(--acc)]"
+            className="pointer-events-none absolute top-6 bottom-0 z-10 w-px bg-[var(--acc)]"
             style={{ left: playheadSec * pxPerSec }}
           />
 
