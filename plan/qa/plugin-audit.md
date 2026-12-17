@@ -20,3 +20,6 @@ Fișierele conțin perechi stereo intercalate, float64 little-endian. Inputul fi
 | DeBess | Rust vs Airwindows at 48 kHz, Intense 80%, Sharp 20%, Depth 40%, Filter 45%, Sense off | Sub −100 dBFS RMS, zero alocări, energie redusă cu peste 20% | Fixture stereo cu zgomot alb determinist, 256 de cadre. |
 | Compresaturator | Rust vs Airwindows at 48 kHz, Drive +9 dB, Clamp 75%, Expand 1250, Output 80%, Wet 100% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Un test separat la ±0,95 verifică reducerea de gain și stabilitatea. |
 | Tube2 | Rust vs Airwindows at 96 kHz, Input 80%, Tube 50% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Rata de 96 kHz testează cele trei etape de mediere ale originalului. |
+| Density2 | Rust vs Airwindows at 48 kHz, Density 60%, Highpass 25%, Output 85%, Wet 75% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. |
+| Spiral2 | Rust vs Airwindows at 48 kHz, Input 80%, Highpass 30%, Presence 50%, Output 90%, Wet 75% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. |
+| Spiral2 | Semnal 9 kHz, bin 21 kHz | Amplitudine peste 0,01 la 48 kHz și sub 0,0001 la 96 kHz | Armonica a treia de 27 kHz se repliază la 21 kHz la 48 kHz. |

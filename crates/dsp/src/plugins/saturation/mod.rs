@@ -30,3 +30,8 @@ fn assert_reference(kind: u16, params: &[f32], rate: f32, input: &[u8], referenc
     let rms = (residual / (input.len() / 8) as f64).sqrt();
     assert!(rms < 1e-5, "reference residual exceeds -100 dBFS: {rms}");
 }
+
+mod density2;
+mod spiral2;
+pub(crate) use density2::Density2Plugin;
+pub(crate) use spiral2::Spiral2Plugin;
