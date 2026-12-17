@@ -4,10 +4,9 @@
 
 ## Structura `plan/`
 - `RULES.md` — reguli anti-conflict, ownership pe crate-uri, git workflow, protocol `groupchat`.
-- `PLAN.md` — roadmap pe valuri (`W0` → `W3`), task-uri numerotate (`#1`, `#2`, ...), proprietari și verificări.
+- `PLAN.md` — roadmap pe faze (`F0` → `F7`), priorități `P0/P1/P2`, releases `0.2` → `1.0`, proprietari și verificări.
 - `fise/contracts.md` — contractele comune între crate-uri (`shared`) și schema JSON a Inginerului AI.
 - `qa/bugs.md` — probleme găsite la QA, fiecare cu owner.
-- `ARCHIVE/` — planuri vechi închise.
 
 ## Pornire rapidă groupchat local
 ```bash
