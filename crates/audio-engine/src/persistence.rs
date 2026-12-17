@@ -81,99 +81,18 @@ impl Engine {
         if self.capture_pending.is_some() {
             return Err("Stop recording before saving the project".into());
         }
-        let parent = project_parent(path);
-        let audio = parent.join("audio");
-        fs::create_dir_all(&audio)?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let generation = format!("{}-{stamp}", std::process::id());
-        let assets = audio.join(&generation);
-        fs::create_dir(&assets)?;
-        let staging = parent.join(format!(".0x-{generation}.tmp"));
-        let backup_staging = parent.join(format!(".0x-{generation}.bak.tmp"));
+        write_project(&self.project, path)
+    }
 
-        let result = (|| -> Result<()> {
-            let mut sources = Vec::new();
-            let mut indices = HashMap::new();
-            let tracks = self.project.tracks.each_ref().map(|track| {
-                track.as_ref().map(|track| SavedTrack {
-                    id: track.id,
-                    name: track.name.clone(),
-                    kind: track.kind,
-                    settings: track.settings,
-                    clips: track
-                        .clips
-                        .iter()
-                        .map(|clip| {
-                            let source =
-                                *indices.entry(Arc::as_ptr(&clip.source)).or_insert_with(|| {
-                                    sources.push(clip.source.as_ref());
-                                    sources.len() - 1
-                                });
-                            SavedClip {
-                                id: clip.id,
-                                source,
-                                range: clip.range.clone(),
-                                start: clip.start,
-                                name: clip.name.to_string(),
-                            }
-                        })
-                        .collect(),
-                })
-            });
-            let mut checksums = Vec::with_capacity(sources.len());
-            for (index, source) in sources.into_iter().enumerate() {
-                let asset = assets.join(format!("{index}.wav"));
-                let mut writer = hound::WavWriter::create(
-                    &asset,
-                    hound::WavSpec {
-                        channels: 2,
-                        sample_rate: source.sample_rate,
-                        bits_per_sample: 32,
-                        sample_format: hound::SampleFormat::Float,
-                    },
-                )?;
-                for &(left, right) in &source.samples {
-                    writer.write_sample(left)?;
-                    writer.write_sample(right)?;
-                }
-                writer.finalize()?;
-                File::open(&asset)?.sync_all()?;
-                checksums.push(checksum(&fs::read(asset)?));
-            }
-            sync_directory(&assets)?;
-            sync_directory(&audio)?;
-            let mut manifest = Manifest {
-                checksum: None,
-                schema_version: VERSION,
-                audio_directory: generation,
-                bpm: self.project.bpm,
-                next_clip_id: self.project.next_clip_id,
-                tracks,
-                checksums,
-            };
-            manifest.checksum = Some(checksum(&serde_json::to_vec(&manifest)?));
-            let mut file = File::create(&staging)?;
-            file.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-            file.sync_all()?;
-            drop(file);
-            if path.exists() {
-                fs::copy(path, &backup_staging)?;
-                File::open(&backup_staging)?.sync_all()?;
-                fs::rename(&backup_staging, path.with_extension("0x.bak"))?;
-                sync_directory(parent)?;
-            }
-            fs::rename(&staging, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(assets);
-            let _ = fs::remove_file(staging);
-            let _ = fs::remove_file(backup_staging);
-        }
-        result?;
-        sync_directory(parent)
+    /// Writes a recovery snapshot without blocking the caller on disk I/O.
+    /// Keep one worker per destination and use a separate path from manual saves.
+    pub fn autosave_project(&mut self, path: &Path) -> Result<std::thread::JoinHandle<Result<()>>> {
+        self.drain_recording();
+        let snapshot = self.history_snapshot();
+        let path = path.to_owned();
+        Ok(std::thread::Builder::new()
+            .name("oxide-autosave".into())
+            .spawn(move || write_project(&snapshot, &path))?)
     }
 
     pub fn load_project(&mut self, path: &Path) -> Result<()> {
@@ -202,6 +121,102 @@ impl Engine {
         self.initial_seek = 0.0;
         Ok(())
     }
+}
+
+fn write_project(project: &Project, path: &Path) -> Result<()> {
+    let parent = project_parent(path);
+    let audio = parent.join("audio");
+    fs::create_dir_all(&audio)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let generation = format!("{}-{stamp}", std::process::id());
+    let assets = audio.join(&generation);
+    fs::create_dir(&assets)?;
+    let staging = parent.join(format!(".0x-{generation}.tmp"));
+    let backup_staging = parent.join(format!(".0x-{generation}.bak.tmp"));
+
+    let result = (|| -> Result<()> {
+        let mut sources = Vec::new();
+        let mut indices = HashMap::new();
+        let tracks = project.tracks.each_ref().map(|track| {
+            track.as_ref().map(|track| SavedTrack {
+                id: track.id,
+                name: track.name.clone(),
+                kind: track.kind,
+                settings: track.settings,
+                clips: track
+                    .clips
+                    .iter()
+                    .map(|clip| {
+                        let source =
+                            *indices.entry(Arc::as_ptr(&clip.source)).or_insert_with(|| {
+                                sources.push(clip.source.as_ref());
+                                sources.len() - 1
+                            });
+                        SavedClip {
+                            id: clip.id,
+                            source,
+                            range: clip.range.clone(),
+                            start: clip.start,
+                            name: clip.name.to_string(),
+                        }
+                    })
+                    .collect(),
+            })
+        });
+        let mut checksums = Vec::with_capacity(sources.len());
+        for (index, source) in sources.into_iter().enumerate() {
+            let asset = assets.join(format!("{index}.wav"));
+            let mut writer = hound::WavWriter::create(
+                &asset,
+                hound::WavSpec {
+                    channels: 2,
+                    sample_rate: source.sample_rate,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )?;
+            for &(left, right) in &source.samples {
+                writer.write_sample(left)?;
+                writer.write_sample(right)?;
+            }
+            writer.finalize()?;
+            File::open(&asset)?.sync_all()?;
+            checksums.push(checksum(&fs::read(asset)?));
+        }
+        sync_directory(&assets)?;
+        sync_directory(&audio)?;
+        let mut manifest = Manifest {
+            checksum: None,
+            schema_version: VERSION,
+            audio_directory: generation,
+            bpm: project.bpm,
+            next_clip_id: project.next_clip_id,
+            tracks,
+            checksums,
+        };
+        manifest.checksum = Some(checksum(&serde_json::to_vec(&manifest)?));
+        let mut file = File::create(&staging)?;
+        file.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+        file.sync_all()?;
+        drop(file);
+        if path.exists() {
+            fs::copy(path, &backup_staging)?;
+            File::open(&backup_staging)?.sync_all()?;
+            fs::rename(&backup_staging, path.with_extension("0x.bak"))?;
+            sync_directory(parent)?;
+        }
+        fs::rename(&staging, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(assets);
+        let _ = fs::remove_file(staging);
+        let _ = fs::remove_file(backup_staging);
+    }
+    result?;
+    sync_directory(parent)
 }
 
 fn project_parent(path: &Path) -> &Path {
@@ -344,6 +359,13 @@ mod tests {
                 fs::read(directory.join("before.wav"))?,
                 fs::read(directory.join("after.wav"))?
             );
+
+            let recovery = directory.join("recovery.0x");
+            let worker = engine.autosave_project(&recovery)?;
+            engine.send_command(EngineCommand::SetTempo(112.0))?;
+            worker.join().map_err(|_| "Autosave worker panicked")??;
+            engine.load_project(&recovery)?;
+            assert_eq!(engine.project_snapshot().bpm, 96.0);
 
             let damaged = fs::read_to_string(&path)?.replace("100.0", "120.0");
             fs::write(&path, damaged)?;
