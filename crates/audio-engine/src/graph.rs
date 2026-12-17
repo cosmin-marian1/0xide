@@ -706,25 +706,36 @@ mod tests {
     #[test]
     fn compensation_aligns_dry_audio_with_a_delayed_track() {
         let mut mixer = Mixer::empty(48_000);
-        // Model the output of a plugin with two samples of intrinsic delay.
-        for (slot, frames) in [vec![(0.25, 0.25)], vec![(0.0, 0.0), (0.0, 0.0), (0.5, 0.5)]]
-            .into_iter()
-            .enumerate()
-        {
+        use shared::plugins::{default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT};
+
+        for (slot, amplitude) in [0.25, 0.5].into_iter().enumerate() {
             mixer.tracks[slot] = Some(Box::new(RenderTrack::new(
                 TrackId(slot as u32),
-                frames,
+                vec![(amplitude, amplitude)],
                 Settings::default(),
                 48_000,
             )));
         }
-        let mut latencies = [None; MAX_TRACKS];
-        latencies[0] = Some(0);
-        latencies[1] = Some(2);
-        *mixer.compensation = Compensation::new(latencies);
-        assert_eq!(mixer.frame(0, None, false, None), (0.0, 0.0));
-        assert_eq!(mixer.frame(1, None, false, None), (0.0, 0.0));
-        assert_eq!(mixer.frame(2, None, false, None), (0.75, 0.75));
+        let kind = PLUGIN_KIND_PITCH_CORRECT;
+        let mut params = default_params(kind).unwrap();
+        let mix_index = descriptor(kind)
+            .unwrap()
+            .params
+            .iter()
+            .position(|param| param.key == "mix")
+            .unwrap();
+        params[mix_index] = 0.0;
+        let rack = &mut mixer.tracks[1].as_mut().unwrap().plugins;
+        rack.add(1, dsp::plugins::create_plugin(kind, &params).unwrap())
+            .unwrap();
+        let latency = rack.latency_samples() as usize;
+        assert_eq!(latency, 1023);
+        *mixer.compensation = Compensation::new(mixer.latencies());
+        assert_eq!(mixer.render_len(), latency + 1);
+        for index in 0..latency {
+            assert_eq!(mixer.frame(index, None, false, None), (0.0, 0.0));
+        }
+        assert_eq!(mixer.frame(latency, None, false, None), (0.75, 0.75));
     }
 
     #[test]
