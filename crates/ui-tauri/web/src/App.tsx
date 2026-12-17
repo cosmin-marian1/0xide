@@ -72,6 +72,11 @@ function initialProject(): ProjectSnapshot {
   };
 }
 
+const clipEdits = new Set([
+  "LoadBeat", "LoadClip", "ClearClip", "MoveClip", "SplitClip", "SetClipTrim",
+  "DeleteClipRange", "RemoveTrack", "Undo", "Redo",
+]);
+
 export function App() {
   const { meters, spectrum, waveform } = useTelemetry();
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
@@ -84,6 +89,9 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [hasRecovery, setHasRecovery] = useState(false);
   const autosaveInFlightRef = useRef(false);
+  const snapshotRequest = useRef(0);
+  const peaksRequest = useRef(0);
+  const wasRecording = useRef(false);
   const [statusMsg, setStatusMsg] = useState("Ready");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -92,24 +100,20 @@ export function App() {
     document.documentElement.dataset.theme = theme === "light" ? "light" : "";
   }, [theme]);
 
-  const syncProject = useCallback(async () => {
+  const syncProject = useCallback(async (refreshPeaks = true) => {
+    const snapshotId = ++snapshotRequest.current;
+    const peaksId = refreshPeaks ? ++peaksRequest.current : 0;
     const snap = await fetchProjectSnapshot();
-    if (snap) {
-      setProject(snap);
-      const entries = await Promise.all(
-        snap.tracks.map(async (t) => {
-          const clips = await fetchTrackClips(t.id);
-          return [t.id, clips ?? []] as const;
-        }),
-      );
-      const nextPeaks: Record<string, number[]> = {};
-      for (const [trackId, clips] of entries) {
-        for (const clip of clips) {
-          nextPeaks[`${trackId}:${clip.id}`] = clip.peaks;
-        }
-      }
-      setClipPeaksByKey(nextPeaks);
-    }
+    if (!snap) return;
+    if (snapshotId === snapshotRequest.current) setProject(snap);
+    if (!refreshPeaks || peaksId !== peaksRequest.current) return;
+    const entries = await Promise.all(
+      snap.tracks.filter((track) => track.clips.length > 0).map(async (track) => {
+        const clips = await fetchTrackClips(track.id);
+        return (clips ?? []).map((clip) => [`${track.id}:${clip.id}`, clip.peaks] as const);
+      }),
+    );
+    if (peaksId === peaksRequest.current) setClipPeaksByKey(Object.fromEntries(entries.flat()));
   }, []);
 
   useEffect(() => {
@@ -133,14 +137,28 @@ export function App() {
     return () => window.clearInterval(id);
   }, [dirty]);
 
+  useEffect(() => {
+    if (wasRecording.current && !meters.is_recording) {
+      setDirty(true);
+      void syncProject().catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
+    }
+    wasRecording.current = meters.is_recording;
+  }, [meters.is_recording, syncProject]);
+
   const dispatch = useCallback(
     async (cmd: EngineCommand, markDirty = true) => {
       try {
         await sendCommand(cmd);
-        if (markDirty) setDirty(true);
-        await syncProject();
+        if (markDirty) {
+          setDirty(true);
+          const kind = typeof cmd === "string" ? cmd : Object.keys(cmd)[0];
+          await syncProject(clipEdits.has(kind));
+        }
+        return true;
       } catch (e) {
         setStatusMsg(e instanceof Error ? e.message : String(e));
+        if (markDirty) void syncProject(false).catch(() => {});
+        return false;
       }
     },
     [syncProject],
@@ -156,7 +174,7 @@ export function App() {
   }, [dispatch, meters.is_playing]);
 
   const handleRecordToggle = useCallback(() => {
-    void dispatch(meters.is_recording ? "StopRecord" : "StartRecord", true);
+    void dispatch(meters.is_recording ? "StopRecord" : "StartRecord", false);
   }, [dispatch, meters.is_recording]);
 
   const handleAddTrack = useCallback(() => {
@@ -418,8 +436,9 @@ export function App() {
               { name: "WAV Audio", extensions: ["wav"] },
             ]).then((path) => {
               if (!path) return;
-              void dispatch({ ExportWav: path }, false);
-              setStatusMsg(`Export WAV trimis: ${path}`);
+              void dispatch({ ExportWav: path }, false).then((exported) => {
+                if (exported) setStatusMsg(`Export WAV: ${path}`);
+              });
             }).catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
           }
         }}
@@ -474,7 +493,7 @@ export function App() {
         onPlay={handlePlayToggle}
         onStop={() => void dispatch("Stop", false)}
         onRecord={handleRecordToggle}
-        onRecordTrack={(id) => void dispatch({ StartTrackRecord: id })}
+        onRecordTrack={(id) => void dispatch({ StartTrackRecord: id }, false)}
         onToggleMonitor={() => {
           const next = !inputMonitoring;
           setInputMonitoring(next);
@@ -491,12 +510,14 @@ export function App() {
         <Browser
           selectedTrackId={selectedTrack?.id ?? 0}
           onLoadClip={(trackId, path) => {
-            void dispatch({ LoadClip: [trackId, path] });
-            setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
+            void dispatch({ LoadClip: [trackId, path] }).then((loaded) => {
+              if (loaded) setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
+            });
           }}
           onLoadBeat={(path) => {
-            void dispatch({ LoadBeat: path });
-            setStatusMsg(`Beat încărcat: ${path}`);
+            void dispatch({ LoadBeat: path }).then((loaded) => {
+              if (loaded) setStatusMsg(`Beat încărcat: ${path}`);
+            });
           }}
         />
 

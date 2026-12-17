@@ -31,6 +31,8 @@ export function AiPanel({
   const [prompt, setPrompt] = useState("Vocal curat, prezent, controlat pe dinamica");
   const [proposal, setProposal] = useState<{
     targetTrackId: TrackId;
+    targetName: string;
+    original: VocalChainParams;
     response: AiEngineerResponse;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +56,8 @@ export function AiPanel({
       });
       setProposal({
         targetTrackId,
+        targetName: track.name,
+        original: track.params,
         response: {
           ...res,
           suggested_params: clampVocalParams(res.suggested_params),
@@ -69,8 +73,8 @@ export function AiPanel({
   };
 
   const diffRows =
-    proposal && track
-      ? diffVocalParams(track.params, proposal.response.suggested_params)
+    proposal
+      ? diffVocalParams(proposal.original, proposal.response.suggested_params)
       : [];
 
   return (
@@ -134,6 +138,7 @@ export function AiPanel({
 
       {proposal && (
         <div className="glass-deep flex flex-1 flex-col gap-2 overflow-y-auto rounded p-2">
+          <p className="m-0 font-medium text-[var(--fg)]">Propunere pentru {proposal.targetName}</p>
           <p className="m-0 text-[11px] leading-relaxed text-[var(--fg-2)]">
             {proposal.response.explanation}
           </p>
