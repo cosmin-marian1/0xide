@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod commands;
 mod engine_state;
 
@@ -24,6 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::save_project,
             commands::load_project,
             commands::autosave_project,
+            browser::list_audio_files,
+            browser::preview_audio,
         ])
         .run(tauri::generate_context!())?;
     Ok(())
