@@ -1,9 +1,9 @@
 import { Circle, Headphones, Play, RotateCcw, Square } from "lucide-react";
 import { useRef, useState } from "react";
-import type { MeterSnapshot, TrackId } from "../lib/ipc";
+import { useMeters } from "../hooks/useTelemetry";
+import type { TrackId } from "../lib/ipc";
 
 interface TransportProps {
-  meters: MeterSnapshot;
   bpm: number;
   selectedTrackId: TrackId;
   inputMonitoring: boolean;
@@ -32,7 +32,6 @@ function formatTime(sec: number): string {
 }
 
 export function Transport({
-  meters,
   bpm,
   selectedTrackId,
   inputMonitoring,
@@ -44,6 +43,7 @@ export function Transport({
   onSeekZero,
   onSetBpm,
 }: TransportProps) {
+  const meters = useMeters();
   const tapTimesRef = useRef<number[]>([]);
   const [bpmDraft, setBpmDraft] = useState<string | null>(null);
 

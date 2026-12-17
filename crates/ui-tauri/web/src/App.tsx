@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiPanel } from "./components/AiPanel";
 import { AsciiCanvas } from "./components/AsciiCanvas";
 import { Browser } from "./components/Browser";
@@ -9,7 +9,7 @@ import { Playlist } from "./components/Playlist";
 import { Rack } from "./components/Rack";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { Transport } from "./components/Transport";
-import { useTelemetry } from "./hooks/useTelemetry";
+import { telemetrySnapshot, useMeterFlag, useTelemetry } from "./hooks/useTelemetry";
 import {
   dbToLinear,
   defaultVocalChainParams,
@@ -77,8 +77,19 @@ const clipEdits = new Set([
   "DeleteClipRange", "RemoveTrack", "Undo", "Redo",
 ]);
 
+function PlaylistWithTelemetry(props: Omit<ComponentProps<typeof Playlist>, "playheadSec" | "liveWaveform">) {
+  const { meters, waveform } = useTelemetry();
+  return <Playlist {...props} playheadSec={meters.playhead_sec} liveWaveform={waveform} />;
+}
+
+function AsciiWithTelemetry(props: Pick<ComponentProps<typeof AsciiCanvas>, "bpm" | "isAiThinking">) {
+  const { meters, spectrum } = useTelemetry();
+  return <AsciiCanvas {...props} meters={meters} spectrum={spectrum} />;
+}
+
 export function App() {
-  const { meters, spectrum, waveform } = useTelemetry();
+  const isRecording = useMeterFlag("is_recording");
+  const recordingTruncated = useMeterFlag("recording_truncated");
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
   const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
@@ -139,12 +150,12 @@ export function App() {
   }, [dirty]);
 
   useEffect(() => {
-    if (wasRecording.current && !meters.is_recording) {
+    if (wasRecording.current && !isRecording) {
       setDirty(true);
       void syncProject().catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
     }
-    wasRecording.current = meters.is_recording;
-  }, [meters.is_recording, syncProject]);
+    wasRecording.current = isRecording;
+  }, [isRecording, syncProject]);
 
   const dispatch = useCallback(
     async (cmd: EngineCommand, markDirty = true) => {
@@ -185,12 +196,12 @@ export function App() {
   };
 
   const handlePlayToggle = useCallback(() => {
-    void dispatch(meters.is_playing ? "Stop" : "Play", false);
-  }, [dispatch, meters.is_playing]);
+    void dispatch(telemetrySnapshot().meters.is_playing ? "Stop" : "Play", false);
+  }, [dispatch]);
 
   const handleRecordToggle = useCallback(() => {
-    void dispatch(meters.is_recording ? "StopRecord" : "StartRecord", false);
-  }, [dispatch, meters.is_recording]);
+    void dispatch(telemetrySnapshot().meters.is_recording ? "StopRecord" : "StartRecord", false);
+  }, [dispatch]);
 
   const handleAddTrack = useCallback(() => {
     const nextId =
@@ -503,7 +514,6 @@ export function App() {
       )}
 
       <Transport
-        meters={meters}
         bpm={project.bpm}
         selectedTrackId={selectedTrack?.id ?? 0}
         inputMonitoring={inputMonitoring}
@@ -540,13 +550,11 @@ export function App() {
         />
 
         <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2">
-          <Playlist
+          <PlaylistWithTelemetry
             tracks={project.tracks}
             bpm={project.bpm}
-            playheadSec={meters.playhead_sec}
             selectedTrackId={selectedTrack?.id ?? 0}
             clipPeaksByKey={clipPeaksByKey}
-            liveWaveform={waveform}
             onSelectTrack={setSelectedTrackId}
             onAddTrack={handleAddTrack}
             onImport={() => void handleImportAudio()}
@@ -574,9 +582,7 @@ export function App() {
             onClearClip={(id) => void dispatch({ ClearClip: id })}
           />
 
-          <AsciiCanvas
-            meters={meters}
-            spectrum={spectrum}
+          <AsciiWithTelemetry
             bpm={project.bpm}
             isAiThinking={isAiThinking}
           />
@@ -638,7 +644,6 @@ export function App() {
           ) : (
             <Mixer
               tracks={project.tracks}
-              meters={meters}
               selectedTrackId={selectedTrack?.id ?? 0}
               onSelectTrack={setSelectedTrackId}
               onGainDb={handleGainDb}
@@ -653,7 +658,7 @@ export function App() {
       <footer className="glass-deep flex h-6 shrink-0 items-center justify-between border-x-0 border-b-0 px-3 text-[11px] text-[var(--fg-2)]">
         <div className="flex items-center gap-3">
           <span>{statusMsg}</span>
-          {meters.recording_truncated && (
+          {recordingTruncated && (
             <span className="text-[var(--warn)]">⚠ recording-truncated</span>
           )}
         </div>

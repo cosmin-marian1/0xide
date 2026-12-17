@@ -1,40 +1,46 @@
-import { useEffect, useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { defaultMeterSnapshot, type MeterSnapshot } from "../lib/ipc";
 import { subscribeTelemetry, type TelemetryFrame } from "../lib/telemetry";
 
-export function useTelemetry(): TelemetryFrame {
-  const [frame, setFrame] = useState<TelemetryFrame>(() => ({
-    meters: defaultMeterSnapshot(),
-    spectrum: new Array(64).fill(0),
-  }));
-  const latestRef = useRef<TelemetryFrame>(frame);
-  const dirtyRef = useRef(false);
+const listeners = new Set<() => void>();
+let frame: TelemetryFrame = { meters: defaultMeterSnapshot(), spectrum: new Array(64).fill(0) };
+let latest = frame;
+let animation = 0;
+let disconnect: (() => void) | undefined;
 
-  useEffect(() => {
-    const unsub = subscribeTelemetry((next) => {
-      latestRef.current = next;
-      dirtyRef.current = true;
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  disconnect ??= subscribeTelemetry((next) => {
+    latest = next;
+    if (animation !== 0) return;
+    animation = window.requestAnimationFrame(() => {
+      animation = 0;
+      frame = latest;
+      for (const notify of listeners) notify();
     });
+  });
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size !== 0) return;
+    disconnect?.();
+    disconnect = undefined;
+    window.cancelAnimationFrame(animation);
+    animation = 0;
+  };
+}
 
-    let raf = 0;
-    const tick = () => {
-      if (!document.hidden && dirtyRef.current) {
-        dirtyRef.current = false;
-        setFrame(latestRef.current);
-      }
-      raf = window.requestAnimationFrame(tick);
-    };
-    raf = window.requestAnimationFrame(tick);
-
-    return () => {
-      unsub();
-      window.cancelAnimationFrame(raf);
-    };
-  }, []);
-
+export function telemetrySnapshot(): TelemetryFrame {
   return frame;
 }
 
+export function useTelemetry(): TelemetryFrame {
+  return useSyncExternalStore(subscribe, telemetrySnapshot);
+}
+
+export function useMeterFlag(key: "is_recording" | "recording_truncated"): boolean {
+  return useSyncExternalStore(subscribe, () => frame.meters[key]);
+}
+
 export function useMeters(): MeterSnapshot {
-  return useTelemetry().meters;
+  return useSyncExternalStore(subscribe, () => frame.meters);
 }

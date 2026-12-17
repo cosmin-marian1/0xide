@@ -1,14 +1,13 @@
+import { useMeters } from "../hooks/useTelemetry";
 import {
   linearToDb,
   type AuxBus,
-  type MeterSnapshot,
   type TrackId,
   type TrackSnapshot,
 } from "../lib/ipc";
 
 interface MixerProps {
   tracks: TrackSnapshot[];
-  meters: MeterSnapshot;
   selectedTrackId: TrackId;
   onSelectTrack: (id: TrackId) => void;
   onGainDb: (id: TrackId, db: number) => void;
@@ -19,7 +18,6 @@ interface MixerProps {
 
 export function Mixer({
   tracks,
-  meters,
   selectedTrackId,
   onSelectTrack,
   onGainDb,
@@ -27,6 +25,7 @@ export function Mixer({
   onSolo,
   onSend,
 }: MixerProps) {
+  const meters = useMeters();
   return (
     <div className="flex h-full gap-2 overflow-x-auto p-2.5 text-xs">
       {tracks.map((track) => {
