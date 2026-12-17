@@ -1,9 +1,11 @@
-import { Command, Moon, Sun } from "lucide-react";
+import { Command, Moon, Sparkles, Sun } from "lucide-react";
 import { useState } from "react";
 
 interface MenuBarProps {
   theme: "dark" | "light";
   dirty: boolean;
+  aiOpen: boolean;
+  onToggleAi: () => void;
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
@@ -13,6 +15,8 @@ interface MenuBarProps {
 export function MenuBar({
   theme,
   dirty,
+  aiOpen,
+  onToggleAi,
   onToggleTheme,
   onOpenPalette,
   onOpenShortcuts,
@@ -100,6 +104,16 @@ export function MenuBar({
       </div>
 
       <div className="flex items-center gap-2">
+        <button
+          className="daw-btn"
+          data-active={aiOpen}
+          aria-expanded={aiOpen}
+          aria-controls="ai-workspace"
+          onClick={onToggleAi}
+        >
+          <Sparkles size={13} />
+          AI Engineer
+        </button>
         <button
           className="daw-btn"
           onClick={onOpenPalette}

@@ -86,6 +86,7 @@ export function App() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [hasRecovery, setHasRecovery] = useState(false);
   const autosaveInFlightRef = useRef(false);
@@ -168,6 +169,20 @@ export function App() {
     () => project.tracks.find((t) => t.id === selectedTrackId) ?? project.tracks[0],
     [project.tracks, selectedTrackId],
   );
+
+  const handleImportAudio = async () => {
+    if (!selectedTrack) return;
+    try {
+      const path = await openFileDialog("Import Audio (WAV/MP3)", [
+        { name: "Audio", extensions: ["wav", "mp3"] },
+      ]);
+      if (path && await dispatch({ LoadClip: [selectedTrack.id, path] })) {
+        setStatusMsg(`Audio importat pe ${selectedTrack.name}`);
+      }
+    } catch (e) {
+      setStatusMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const handlePlayToggle = useCallback(() => {
     void dispatch(meters.is_playing ? "Stop" : "Play", false);
@@ -396,6 +411,8 @@ export function App() {
       <MenuBar
         theme={theme}
         dirty={dirty}
+        aiOpen={aiOpen}
+        onToggleAi={() => setAiOpen((open) => !open)}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -508,7 +525,8 @@ export function App() {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Browser
-          selectedTrackId={selectedTrack?.id ?? 0}
+          selectedTrackId={selectedTrack?.id}
+          onImport={() => void handleImportAudio()}
           onLoadClip={(trackId, path) => {
             void dispatch({ LoadClip: [trackId, path] }).then((loaded) => {
               if (loaded) setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
@@ -531,6 +549,7 @@ export function App() {
             liveWaveform={waveform}
             onSelectTrack={setSelectedTrackId}
             onAddTrack={handleAddTrack}
+            onImport={() => void handleImportAudio()}
             onRemoveTrack={handleRemoveTrack}
             onToggleTrackEnabled={(id, enabled) => {
               setProject((prev) => ({
@@ -563,13 +582,15 @@ export function App() {
           />
         </main>
 
-        <AiPanel
-          track={selectedTrack}
-          isThinking={isAiThinking}
-          onThinkingChange={setIsAiThinking}
-          onApplyParams={handleUpdateParams}
-          onNotify={setStatusMsg}
-        />
+        <div id="ai-workspace" className={aiOpen ? "flex shrink-0" : "hidden"}>
+          <AiPanel
+            track={selectedTrack}
+            isThinking={isAiThinking}
+            onThinkingChange={setIsAiThinking}
+            onApplyParams={handleUpdateParams}
+            onNotify={setStatusMsg}
+          />
+        </div>
       </div>
 
       {/* Bottom Rack / Mixer */}

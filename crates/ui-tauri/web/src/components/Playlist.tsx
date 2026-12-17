@@ -13,6 +13,7 @@ interface PlaylistProps {
   liveWaveform: WaveformPeaks | null | undefined;
   onSelectTrack: (id: TrackId) => void;
   onAddTrack: () => void;
+  onImport: () => void;
   onRemoveTrack: (id: TrackId) => void;
   onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
   onSeek: (sec: number) => void;
@@ -86,6 +87,7 @@ export function Playlist({
   liveWaveform,
   onSelectTrack,
   onAddTrack,
+  onImport,
   onRemoveTrack,
   onToggleTrackEnabled,
   onSeek,
@@ -384,9 +386,12 @@ export function Playlist({
             style={{ left: playheadSec * pxPerSec }}
           />
 
-          {!hasAnyClips && (
-            <div className="pointer-events-none sticky left-0 flex items-center justify-center py-8 text-xs text-[var(--fg-muted)]">
-              Importă un WAV/MP3 din Browser, trage un fișier pe o pistă sau apasă R pentru înregistrare.
+          {!hasAnyClips && tracks.length > 0 && (
+            <div className="absolute left-5 top-44 flex flex-col items-start gap-1.5 text-xs">
+              <button type="button" className="daw-btn" data-active="true" onClick={onImport}>
+                Importă audio
+              </button>
+              <span className="text-[var(--fg-2)]">WAV / MP3 · sau apasă R pentru înregistrare</span>
             </div>
           )}
         </div>

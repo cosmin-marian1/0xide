@@ -2,7 +2,7 @@ import { FileAudio, FolderOpen, Play, Search, Square, Upload } from "lucide-reac
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listAudioFiles,
-  openFileDialog,
+  isTauriRuntime,
   openFolderDialog,
   previewAudio,
   type AudioFileEntry,
@@ -10,13 +10,14 @@ import {
 } from "../lib/ipc";
 
 interface BrowserProps {
-  selectedTrackId: TrackId;
+  selectedTrackId?: TrackId;
+  onImport: () => void;
   onLoadClip: (trackId: TrackId, path: string) => void;
   onLoadBeat: (path: string) => void;
 }
 
-export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProps) {
-  const [directory, setDirectory] = useState(".");
+export function Browser({ selectedTrackId, onImport, onLoadClip, onLoadBeat }: BrowserProps) {
+  const [directory, setDirectory] = useState(() => isTauriRuntime() ? "" : "Samples");
   const [files, setFiles] = useState<AudioFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,20 +61,9 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
   }, []);
 
   useEffect(() => {
-    void loadDir(directory);
+    if (directory) void loadDir(directory);
     return () => { directoryRequest.current++; };
   }, [directory, loadDir]);
-
-  const handleImportAudio = async () => {
-    try {
-      const path = await openFileDialog("Import Audio (WAV/MP3)", [
-        { name: "Audio", extensions: ["wav", "mp3"] },
-      ]);
-      if (path) onLoadClip(selectedTrackId, path);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
 
   const handleChooseFolder = async () => {
     try {
@@ -125,36 +115,30 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
     <aside className="glass-panel flex w-56 shrink-0 flex-col gap-2 border-y-0 border-l-0 p-2.5">
       <div className="flex items-center justify-between text-xs font-semibold text-[var(--fg)]">
         <span>Browser</span>
-        <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
+        {selectedTrackId !== undefined && (
+          <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
+        )}
       </div>
 
       <button
         className="daw-btn w-full py-1.5"
         data-active="true"
-        onClick={() => void handleImportAudio()}
+        onClick={onImport}
+        disabled={selectedTrackId === undefined}
         title="Importă WAV sau MP3 pe pista selectată"
       >
         <Upload size={13} />
         Import Audio...
       </button>
 
-      <div className="flex gap-1">
-        <input
-          type="text"
-          value={directory}
-          onChange={(e) => setDirectory(e.target.value)}
-          placeholder="Director audio..."
-          className="daw-input min-w-0 flex-1"
-          aria-label="Director audio"
-        />
-        <button
-          className="daw-btn px-1.5"
-          onClick={() => void handleChooseFolder()}
-          title="Alege folder audio"
-        >
-          <FolderOpen size={12} />
-        </button>
-      </div>
+      <button
+        className="flex min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--fg-2)] hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+        onClick={() => void handleChooseFolder()}
+        title={directory || "Alege folder audio"}
+      >
+        <FolderOpen size={13} className="shrink-0" />
+        <span className="truncate">{directory ? directory.split(/[\\/]/).filter(Boolean).at(-1) || directory : "Alege folder..."}</span>
+      </button>
 
       <div className="daw-input flex items-center gap-1.5 py-1">
         <Search size={12} className="shrink-0 text-[var(--fg-muted)]" />
@@ -196,7 +180,7 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
                   onDoubleClick={() =>
                     item.name.toLowerCase().includes("beat")
                       ? onLoadBeat(item.path)
-                      : onLoadClip(selectedTrackId, item.path)
+                      : selectedTrackId !== undefined && onLoadClip(selectedTrackId, item.path)
                   }
                   title="Dublu-click sau trage în Playlist"
                 >
@@ -214,15 +198,9 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
               </li>
             );
           })}
-        {!loading && filtered.length === 0 && (
-          <li className="flex flex-col items-center gap-2 py-6 text-center text-[11px] text-[var(--fg-2)]">
-            <span>Niciun fișier WAV/MP3 în acest folder.</span>
-            <button
-              className="daw-btn text-[11px]"
-              onClick={() => void handleChooseFolder()}
-            >
-              Alege folder...
-            </button>
+        {!loading && directory && filtered.length === 0 && (
+          <li className="px-2 py-4 text-[11px] text-[var(--fg-2)]">
+            {query ? "Niciun rezultat" : "Niciun fișier WAV sau MP3 în folder"}
           </li>
         )}
       </ul>
