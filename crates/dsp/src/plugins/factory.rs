@@ -6,11 +6,13 @@
 
 use shared::plugins::{
     clamp_params, default_params, descriptor, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
-    PLUGIN_KIND_DEBESS, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE,
-    PLUGIN_KIND_VARIMU,
+    PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS, PLUGIN_KIND_PITCH_CORRECT,
+    PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_VARIMU,
 };
 
-use super::dynamics::{ButterComp2Plugin, DeBessPlugin, Pressure5Plugin, VariMuPlugin};
+use super::dynamics::{
+    ButterComp2Plugin, CompresaturatorPlugin, DeBessPlugin, Pressure5Plugin, VariMuPlugin,
+};
 use super::tonal::BaxandallPlugin;
 
 use super::pitch::PitchCorrectPlugin;
@@ -65,8 +67,14 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
     } else {
         params.to_vec()
     };
-    let clamped = clamp_params(kind, &source)
-        .ok_or_else(|| format!("{} expects {} params, got {}", d.name, d.params.len(), source.len()))?;
+    let clamped = clamp_params(kind, &source).ok_or_else(|| {
+        format!(
+            "{} expects {} params, got {}",
+            d.name,
+            d.params.len(),
+            source.len()
+        )
+    })?;
 
     // Real DSP implementations are added per plugin task (P01..P20). The
     // fallback keeps the engine/UI/AI integration runnable with every catalog
@@ -79,6 +87,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_BUTTERCOMP2 => Box::new(ButterComp2Plugin::new(48_000.0)),
         PLUGIN_KIND_PURESTDRIVE => Box::new(PurestDrivePlugin::new()),
         PLUGIN_KIND_DEBESS => Box::new(DeBessPlugin::new()),
+        PLUGIN_KIND_COMPRESATURATOR => Box::new(CompresaturatorPlugin::new()),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
     plugin.set_params(&clamped);
@@ -109,14 +118,20 @@ mod tests {
         let pitch_params = default_params(shared::plugins::PLUGIN_KIND_PITCH_CORRECT).unwrap();
         let mut pitch_rack = PluginRack::new(48_000.0);
         pitch_rack
-            .add(2, create_plugin(shared::plugins::PLUGIN_KIND_PITCH_CORRECT, &pitch_params).unwrap())
+            .add(
+                2,
+                create_plugin(shared::plugins::PLUGIN_KIND_PITCH_CORRECT, &pitch_params).unwrap(),
+            )
             .unwrap();
         assert_eq!(pitch_rack.latency_samples(), 1023);
 
         let p5_params = default_params(shared::plugins::PLUGIN_KIND_PRESSURE5).unwrap();
         let mut p5_rack = PluginRack::new(48_000.0);
         p5_rack
-            .add(3, create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &p5_params).unwrap())
+            .add(
+                3,
+                create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &p5_params).unwrap(),
+            )
             .unwrap();
         assert_eq!(p5_rack.latency_samples(), 1);
         let (l, r) = p5_rack.process_frame(0.25, -0.5);

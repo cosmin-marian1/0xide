@@ -7,7 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use shared::plugins::{
-    params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_DEBESS, PLUGIN_KIND_PURESTDRIVE,
+    params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS,
+    PLUGIN_KIND_PURESTDRIVE,
 };
 
 use super::*;
@@ -297,6 +298,11 @@ fn read_project(path: &Path) -> Result<Project> {
             } else if plugin.kind == PLUGIN_KIND_DEBESS && plugin.params.len() == 6 {
                 // The preview exposed generic de-esser controls on a passthrough.
                 plugin.params = shared::plugins::default_params(PLUGIN_KIND_DEBESS).unwrap();
+            } else if plugin.kind == PLUGIN_KIND_COMPRESATURATOR && plugin.params.len() == 7 {
+                let mix = plugin.params[6];
+                plugin.params =
+                    shared::plugins::default_params(PLUGIN_KIND_COMPRESATURATOR).unwrap();
+                plugin.params[4] = mix;
             }
         }
         let mut plugin_ids = HashSet::new();

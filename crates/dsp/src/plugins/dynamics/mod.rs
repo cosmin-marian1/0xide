@@ -10,3 +10,6 @@ pub use varimu::VariMuPlugin;
 
 mod debess;
 pub(crate) use debess::DeBessPlugin;
+
+mod compresaturator;
+pub(crate) use compresaturator::CompresaturatorPlugin;
