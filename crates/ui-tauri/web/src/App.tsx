@@ -81,6 +81,11 @@ function PlaylistWithTelemetry(props: Omit<ComponentProps<typeof Playlist>, "pla
   return <Playlist {...props} playheadSec={meters.playhead_sec} liveWaveform={waveform} />;
 }
 
+function RackWithTelemetry(props: Omit<ComponentProps<typeof Rack>, "spectrum" | "sampleRate">) {
+  const { spectrum, sample_rate } = useTelemetry();
+  return <Rack {...props} spectrum={spectrum} sampleRate={sample_rate ?? 48000} />;
+}
+
 export function App() {
   const isRecording = useMeterFlag("is_recording");
   const recordingTruncated = useMeterFlag("recording_truncated");
@@ -610,7 +615,7 @@ export function App() {
         </div>
         <div className="min-h-0 flex-1 overflow-hidden">
           {bottomTab === "rack" ? (
-            <Rack
+            <RackWithTelemetry
               track={selectedTrack}
               onUpdateParams={handleUpdateParams}
               onToggleDevice={(id, enabled) => {

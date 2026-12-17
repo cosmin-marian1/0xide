@@ -380,6 +380,35 @@ export async function saveFileDialog(
   });
 }
 
+export interface EqResponseCurve {
+  frequencies_hz: number[];
+  gain_db: number[];
+  sample_rate: number;
+}
+
+export async function fetchEqResponse(
+  params: VocalChainParams,
+  enabled: boolean,
+): Promise<EqResponseCurve> {
+  if (!isTauriRuntime()) {
+    const frequencies_hz = Array.from({ length: 161 }, (_, i) =>
+      20 * Math.pow(1000, i / 160),
+    );
+    const gain_db = frequencies_hz.map((f) => {
+      if (!enabled || params.bypass) return 0;
+      let sum = 0;
+      for (const b of params.eq_bands) {
+        if (!b.enabled || Math.abs(b.gain_db) < 0.01) continue;
+        const dist = Math.log2(f / Math.max(20, b.freq_hz)) * Math.max(0.5, b.q);
+        sum += b.gain_db * Math.exp(-dist * dist * 1.4);
+      }
+      return Math.max(-18, Math.min(18, sum));
+    });
+    return { frequencies_hz, gain_db, sample_rate: 48000 };
+  }
+  return invoke<EqResponseCurve>("eq_response", { params, enabled });
+}
+
 export async function dismissRecovery(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>("dismiss_recovery");

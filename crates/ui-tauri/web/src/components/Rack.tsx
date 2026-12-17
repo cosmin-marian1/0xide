@@ -1,8 +1,11 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import type { TrackId, TrackSnapshot, VocalChainParams } from "../lib/ipc";
+import { EqSpectrum } from "./EqSpectrum";
 
 interface RackProps {
   track: TrackSnapshot | undefined;
+  spectrum: readonly number[];
+  sampleRate: number;
   onUpdateParams: (trackId: TrackId, params: VocalChainParams) => void;
   onToggleDevice: (trackId: TrackId, enabled: boolean[]) => void;
   onReorderDevices: (trackId: TrackId, order: number[]) => void;
@@ -12,6 +15,8 @@ const DEVICE_NAMES = ["HPF", "Gate", "EQ", "De-Ess", "Comp", "Sat", "Limiter"];
 
 export function Rack({
   track,
+  spectrum,
+  sampleRate,
   onUpdateParams,
   onToggleDevice,
   onReorderDevices,
@@ -108,10 +113,15 @@ export function Rack({
           </label>
         </div>
 
-        {/* 6-Band EQ */}
-        <div className="glass-deep col-span-2 flex flex-col gap-1.5 rounded p-2">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-[var(--fg)]">6-Band Parametric EQ</span>
+        {/* 6-Band Parametric EQ + Live FFT Spectrum */}
+        <div className="glass-deep col-span-2 flex min-h-0 flex-col gap-1.5 rounded p-2">
+          <div className="flex shrink-0 items-center justify-between">
+            <span className="font-medium text-[var(--fg)]">
+              6-Band Parametric EQ
+              <span className="ml-2 text-[10px] font-normal text-[var(--fg-muted)]">
+                Drag = Freq/Gain · Wheel = Q · Dbl-click = Reset
+              </span>
+            </span>
             <div className="flex items-center gap-1 text-[10px] text-[var(--fg-2)]">
               <span>Order:</span>
               {track.order.map((slot, pos) => (
@@ -127,41 +137,14 @@ export function Rack({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-6 gap-1.5">
-            {p.eq_bands.map((band, i) => (
-              <div key={i} className="flex flex-col items-center gap-1 rounded border border-[var(--edge)] p-1">
-                <span className="font-mono-num text-[10px] text-[var(--fg-2)]">
-                  {band.freq_hz >= 1000
-                    ? `${(band.freq_hz / 1000).toFixed(1)}k`
-                    : `${Math.round(band.freq_hz)}`}
-                </span>
-                <input
-                  type="range"
-                  min={-18}
-                  max={18}
-                  step={0.5}
-                  value={band.gain_db}
-                  onDoubleClick={() => {
-                    const bands = p.eq_bands.map((b, idx) =>
-                      idx === i ? { ...b, gain_db: 0 } : b,
-                    );
-                    setParam("eq_bands", bands);
-                  }}
-                  onChange={(e) => {
-                    const gain_db = Number(e.target.value);
-                    const bands = p.eq_bands.map((b, idx) =>
-                      idx === i ? { ...b, gain_db } : b,
-                    );
-                    setParam("eq_bands", bands);
-                  }}
-                  className="w-full"
-                  aria-label={`EQ band ${i + 1} gain`}
-                />
-                <span className="font-mono-num text-[10px] text-[var(--fg)]">
-                  {band.gain_db > 0 ? `+${band.gain_db.toFixed(1)}` : band.gain_db.toFixed(1)}
-                </span>
-              </div>
-            ))}
+          <div className="min-h-0 flex-1">
+            <EqSpectrum
+              params={p}
+              eqEnabled={track.device_enabled[2] ?? true}
+              spectrum={spectrum}
+              sampleRate={sampleRate}
+              onChangeParams={(next) => onUpdateParams(track.id, next)}
+            />
           </div>
         </div>
 
