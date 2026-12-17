@@ -1,5 +1,5 @@
 import { Plus, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
@@ -38,45 +38,43 @@ function snapSeconds(sec: number, bpm: number, mode: SnapMode): number {
   return Math.max(0, Math.round(sec / step) * step);
 }
 
-function WaveformSvg({
+const WaveformSvg = memo(function WaveformSvg({
   peaks,
+  width,
   color,
 }: {
   peaks: readonly number[];
+  width: number;
   color: string;
 }) {
   if (peaks.length === 0) return null;
-  const maxBars = 128;
-  const step = Math.max(1, Math.floor(peaks.length / maxBars));
-  const bars: number[] = [];
-  for (let i = 0; i < peaks.length; i += step) {
-    bars.push(Math.max(0.04, Math.min(1, Math.abs(peaks[i] ?? 0))));
+  const count = Math.max(2, Math.ceil(width / 2));
+  const stride = Math.max(1, Math.ceil(peaks.length / count));
+  const amplitudes: number[] = [];
+  for (let start = 0; start < peaks.length; start += stride) {
+    let peak = 0;
+    for (let i = start; i < Math.min(start + stride, peaks.length); i++) {
+      peak = Math.max(peak, Math.abs(peaks[i]));
+    }
+    amplitudes.push(Math.min(1, peak));
   }
-  const w = Math.max(1, bars.length);
+  if (amplitudes.length === 1) amplitudes.push(amplitudes[0]);
+
+  const last = amplitudes.length - 1;
+  const upper = amplitudes.map((peak, i) => `${i},${20 - 18 * peak}`);
+  const lower = amplitudes.map((peak, i) => `${i},${20 + 18 * peak}`).reverse();
   return (
     <svg
-      viewBox={`0 0 ${w} 24`}
+      viewBox={`0 0 ${last} 40`}
       preserveAspectRatio="none"
-      className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-[78%] w-full"
       aria-hidden="true"
     >
-      {bars.map((amp, i) => {
-        const h = amp * 20;
-        const y = (24 - h) / 2;
-        return (
-          <rect
-            key={i}
-            x={i}
-            y={y}
-            width={0.8}
-            height={h}
-            fill={color}
-          />
-        );
-      })}
+      <line x1="0" x2={last} y1="20" y2="20" stroke={color} opacity="0.35" vectorEffect="non-scaling-stroke" />
+      <polygon points={upper.concat(lower).join(" ")} fill={color} opacity="0.72" />
     </svg>
   );
-}
+});
 
 export function Playlist({
   tracks,
@@ -172,7 +170,7 @@ export function Playlist({
         className="flex min-h-0 flex-1 overflow-auto"
       >
         {/* Track headers */}
-        <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--glass)]">
+        <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--bg)]">
           <div className="h-6 border-b border-[var(--edge)] px-2 text-[10px] leading-6 text-[var(--fg-2)]">
             Tracks ({tracks.length})
           </div>
@@ -236,7 +234,7 @@ export function Playlist({
         </div>
 
         {/* Timeline lanes */}
-        <div className="relative" style={{ width: timelineWidth }}>
+        <div className="relative shrink-0" style={{ width: timelineWidth }}>
           {/* Ruler */}
           <div
             className="relative h-6 cursor-pointer border-b border-[var(--edge)] bg-[var(--glass-deep)]"
@@ -290,6 +288,7 @@ export function Playlist({
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
                 const canTrim = track.clips.length === 1;
                 const endSec = clip.start_sec + clip.dur_sec;
+                const clipWidth = Math.max(44, clip.dur_sec * pxPerSec);
                 return (
                   <div
                     key={clip.id}
@@ -304,10 +303,10 @@ export function Playlist({
                     className="group absolute top-1.5 h-13 cursor-grab overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] text-xs active:cursor-grabbing"
                     style={{
                       left: clip.start_sec * pxPerSec,
-                      width: Math.max(44, clip.dur_sec * pxPerSec),
+                      width: clipWidth,
                     }}
                   >
-                    <WaveformSvg peaks={peaks} color="var(--acc)" />
+                    <WaveformSvg peaks={peaks} width={clipWidth} color="var(--acc)" />
                     <span className="pointer-events-none absolute inset-x-1.5 top-1 z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
@@ -374,6 +373,7 @@ export function Playlist({
                   >
                     <WaveformSvg
                       peaks={liveWaveform.peaks.slice(0, liveWaveform.len)}
+                      width={(liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate)) * pxPerSec}
                       color="var(--negative)"
                     />
                   </div>
