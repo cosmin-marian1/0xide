@@ -44,7 +44,7 @@ function initialProject(): ProjectSnapshot {
         clips: [{ id: 1, start_sec: 0, dur_sec: 8, name: "trap_beat_140.wav" }],
         params: defaultVocalChainParams(),
         order: [0, 1, 2, 3, 4],
-        device_enabled: [true, true, true, true, true, true, true],
+        device_enabled: [false, false, false, false, false, false, false],
         gain: 1,
         reverb_send: 0,
         delay_send: 0,
@@ -59,7 +59,7 @@ function initialProject(): ProjectSnapshot {
         clips: [{ id: 2, start_sec: 2, dur_sec: 6, name: "vocal_take_01.wav" }],
         params: defaultVocalChainParams(),
         order: [0, 1, 2, 3, 4],
-        device_enabled: [true, true, true, true, true, true, true],
+        device_enabled: [false, false, false, false, false, false, false],
         gain: 1,
         reverb_send: 0.15,
         delay_send: 0.08,
@@ -99,6 +99,7 @@ export function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
   const [armedTrackId, setArmedTrackId] = useState<TrackId | null>(1);
   const [rangeSelection, setRangeSelection] = useState<PlaylistSelection | null>(null);
+  const [checkedTrackIds, setCheckedTrackIds] = useState<Set<TrackId>>(() => new Set());
   const [, setBottomTab] = useState<"rack" | "mixer">("rack");
   const [theme, setTheme] = useState<AppTheme>(() => {
     const saved = window.localStorage.getItem("0xide-theme");
@@ -334,7 +335,7 @@ export function App() {
           clips: [],
           params: defaultVocalChainParams(),
           order: [0, 1, 2, 3, 4],
-          device_enabled: [true, true, true, true, true, true, true],
+          device_enabled: [false, false, false, false, false, false, false],
           gain: 0,
           reverb_send: 0,
           delay_send: 0,
@@ -348,16 +349,68 @@ export function App() {
     void dispatch({ AddTrack: { id: nextId, name, kind: "Vocal" } });
   }, [dispatch, project.tracks]);
 
-  const handleRemoveTrack = useCallback(
-    (id: TrackId) => {
+  const handleRemoveTracks = useCallback(
+    (ids: TrackId[]) => {
+      const removable = ids.filter(
+        (id) => id >= 2 && project.tracks.some((track) => track.id === id),
+      );
+      if (removable.length === 0) return;
+      const remaining = project.tracks.filter((track) => !removable.includes(track.id));
       setProject((prev) => ({
         ...prev,
-        tracks: prev.tracks.filter((t) => t.id !== id),
+        tracks: prev.tracks.filter((track) => !removable.includes(track.id)),
       }));
-      void dispatch({ RemoveTrack: id });
+      setCheckedTrackIds((prev) => {
+        const next = new Set(prev);
+        removable.forEach((id) => next.delete(id));
+        return next;
+      });
+      if (removable.includes(selectedTrackId)) {
+        setSelectedTrackId(remaining[0]?.id ?? 0);
+      }
+      if (armedTrackId !== null && removable.includes(armedTrackId)) {
+        setArmedTrackId(null);
+      }
+      setRangeSelection((prev) =>
+        prev && removable.includes(prev.trackId) ? null : prev,
+      );
+      void (async () => {
+        await sendCommand("BeginUndoGroup");
+        let failure: unknown = null;
+        try {
+          for (const id of removable) await sendCommand({ RemoveTrack: id });
+        } catch (e) {
+          failure = e;
+        }
+        try {
+          await sendCommand("EndUndoGroup");
+        } catch (e) {
+          failure ??= e;
+        }
+        setDirty(true);
+        await syncProject(false).catch(() => {});
+        broadcastProjectChanged("main");
+        if (failure) {
+          setStatusMsg(failure instanceof Error ? failure.message : String(failure));
+        } else {
+          setStatusMsg(
+            removable.length === 1
+              ? `Removed track #${removable[0]}`
+              : `Removed ${removable.length} tracks`,
+          );
+        }
+      })();
     },
-    [dispatch],
+    [armedTrackId, project.tracks, selectedTrackId, syncProject],
   );
+
+  useEffect(() => {
+    setCheckedTrackIds((prev) => {
+      const ids = new Set(project.tracks.map((track) => track.id));
+      const next = new Set([...prev].filter((id) => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [project.tracks]);
 
   const handleUpdateParams = useCallback(
     (trackId: TrackId, params: VocalChainParams) => {
@@ -681,7 +734,17 @@ export function App() {
             onPlaySelection={handlePlayRange}
             onDeleteRange={handleDeleteRange}
             onAddTrack={handleAddTrack}
-            onRemoveTrack={handleRemoveTrack}
+            onRemoveTrack={(id) => handleRemoveTracks([id])}
+            checkedTrackIds={checkedTrackIds}
+            onToggleTrackChecked={(id) =>
+              setCheckedTrackIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              })
+            }
+            onRemoveCheckedTracks={() => handleRemoveTracks([...checkedTrackIds])}
             onToggleTrackEnabled={(id, enabled) => {
               setProject((prev) => ({
                 ...prev,

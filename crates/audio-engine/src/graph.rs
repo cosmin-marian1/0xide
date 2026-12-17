@@ -51,7 +51,7 @@ impl Default for Settings {
                 ..VocalChainParams::default()
             },
             order: DEFAULT_ORDER,
-            device_enabled: [true; 7],
+            device_enabled: [false; 7],
             gain: 1.0,
             reverb_send: 0.0,
             delay_send: 0.0,

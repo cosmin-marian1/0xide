@@ -61,7 +61,6 @@ export function Rack({
   mixerSlot,
 }: RackProps) {
   const [selectedDeviceByTrack, setSelectedDeviceByTrack] = useState<Record<TrackId, number>>({});
-  const [removedByTrack, setRemovedByTrack] = useState<Record<TrackId, number[]>>({});
   const [menu, setMenu] = useState<{ devId: number; x: number; y: number } | null>(null);
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
   const [dragDev, setDragDev] = useState<number | null>(null);
@@ -98,11 +97,10 @@ export function Rack({
   }
 
   const p = track.params;
-  const removed = removedByTrack[track.id] ?? [];
-  const visibleIds = [...middleOrder, 5, 6].filter((id) => !removed.includes(id));
+  const visibleIds = [...middleOrder, 5, 6].filter((id) => track.device_enabled[id] ?? false);
   const selectedDevice = selectedDeviceByTrack[track.id] ?? visibleIds[0] ?? 2;
   const selectedMeta = DEVICE_META[selectedDevice] ?? DEVICE_META[2];
-  const selectedEnabled = track.device_enabled[selectedDevice] ?? true;
+  const selectedEnabled = track.device_enabled[selectedDevice] ?? false;
 
   const selectDevice = (devId: number) => {
     setSelectedDeviceByTrack((prev) => ({ ...prev, [track.id]: devId }));
@@ -202,9 +200,10 @@ export function Rack({
   };
 
   const toggleDev = (devId: number) => {
-    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? true);
+    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? false);
     next[devId] = !next[devId];
     onToggleDevice(track.id, next);
+    if (!next[devId]) closeFloatingWindow(track.id, devId);
   };
 
   const moveMiddle = (pos: number, dir: -1 | 1) => {
@@ -229,13 +228,7 @@ export function Rack({
   };
 
   const removeDevice = (devId: number) => {
-    if (!removed.includes(devId)) {
-      setRemovedByTrack((prev) => ({
-        ...prev,
-        [track.id]: [...(prev[track.id] ?? []), devId],
-      }));
-    }
-    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? true);
+    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? false);
     next[devId] = false;
     onToggleDevice(track.id, next);
     closeFloatingWindow(track.id, devId);
@@ -246,11 +239,7 @@ export function Rack({
   };
 
   const addDevice = (devId: number) => {
-    setRemovedByTrack((prev) => ({
-      ...prev,
-      [track.id]: (prev[track.id] ?? []).filter((id) => id !== devId),
-    }));
-    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? true);
+    const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? false);
     next[devId] = true;
     onToggleDevice(track.id, next);
     selectDevice(devId);
@@ -258,7 +247,7 @@ export function Rack({
 
   const replaceDevice = (oldId: number, newId: number) => {
     if (oldId === newId) return;
-    const nextEnabled = DEVICE_META.map((d) => track.device_enabled[d.id] ?? true);
+    const nextEnabled = DEVICE_META.map((d) => track.device_enabled[d.id] ?? false);
     nextEnabled[oldId] = false;
     nextEnabled[newId] = true;
     onToggleDevice(track.id, nextEnabled);
@@ -271,11 +260,6 @@ export function Rack({
         onReorderDevices(track.id, nextOrder);
       }
     }
-    setRemovedByTrack((prev) => {
-      const current = prev[track.id] ?? [];
-      const withOld = current.includes(oldId) ? current : [...current, oldId];
-      return { ...prev, [track.id]: withOld.filter((id) => id !== newId) };
-    });
     closeFloatingWindow(track.id, oldId);
     selectDevice(newId);
     setMenu(null);
@@ -347,7 +331,7 @@ export function Rack({
         <div className="glass-deep flex w-64 shrink-0 flex-col gap-0.5 overflow-y-auto rounded p-2">
           {visibleIds.map((devId) => {
             const meta = DEVICE_META[devId];
-            const enabled = track.device_enabled[devId] ?? true;
+            const enabled = track.device_enabled[devId] ?? false;
             const isSelected = selectedDevice === devId;
             const orderPos = middleOrder.indexOf(devId);
             const isMiddle = orderPos >= 0;
@@ -620,12 +604,11 @@ export function Rack({
               <div className="px-2 py-1 font-semibold text-[var(--fg)]">Add plugin</div>
               {DEVICE_META.map((d) => {
                 const isVisible = visibleIds.includes(d.id);
-                const enabled = track.device_enabled[d.id] ?? true;
                 return (
                   <button
                     key={d.id}
                     className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)] disabled:opacity-40"
-                    disabled={isVisible && enabled}
+                    disabled={isVisible}
                     onClick={() => {
                       setAddMenu(null);
                       addDevice(d.id);
@@ -635,7 +618,7 @@ export function Rack({
                       {d.name}{" "}
                       <span className="text-[10px] text-[var(--fg-muted)]">{d.subtitle}</span>
                     </span>
-                    {isVisible && enabled ? <span className="text-[10px]">✓</span> : null}
+                    {isVisible ? <span className="text-[10px]">✓</span> : null}
                   </button>
                 );
               })}
@@ -653,7 +636,7 @@ export function Rack({
               if (!winTrack) return null;
               const meta = DEVICE_META[win.deviceId] ?? DEVICE_META[2];
               const key = `${win.trackId}:${win.deviceId}`;
-              const enabled = winTrack.device_enabled[win.deviceId] ?? true;
+              const enabled = winTrack.device_enabled[win.deviceId] ?? false;
               const width = Math.min(
                 deviceWindowWidth(win.deviceId),
                 Math.max(320, window.innerWidth - 16),
@@ -687,7 +670,7 @@ export function Rack({
                         onClick={(e) => {
                           e.stopPropagation();
                           const next = DEVICE_META.map(
-                            (d) => winTrack.device_enabled[d.id] ?? true,
+                            (d) => winTrack.device_enabled[d.id] ?? false,
                           );
                           next[win.deviceId] = !next[win.deviceId];
                           onToggleDevice(win.trackId, next);

@@ -42,6 +42,9 @@ interface PlaylistProps {
   onDeleteRange: (trackId: TrackId, startSec: number, endSec: number) => void;
   onAddTrack: () => void;
   onRemoveTrack: (id: TrackId) => void;
+  checkedTrackIds: ReadonlySet<TrackId>;
+  onToggleTrackChecked: (id: TrackId) => void;
+  onRemoveCheckedTracks: () => void;
   onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
   armedTrackId: TrackId | null;
   onArmTrack: (id: TrackId | null) => void;
@@ -129,6 +132,9 @@ export function Playlist({
   onDeleteRange,
   onAddTrack,
   onRemoveTrack,
+  checkedTrackIds,
+  onToggleTrackChecked,
+  onRemoveCheckedTracks,
   onToggleTrackEnabled,
   armedTrackId,
   onArmTrack,
@@ -320,6 +326,18 @@ export function Playlist({
             <Plus size={12} />
             Track
           </button>
+          {tracks.some((t) => checkedTrackIds.has(t.id)) && (
+            <button
+              className="daw-btn px-2 py-0.5 text-[11px] text-[var(--negative)]"
+              data-danger="true"
+              onClick={onRemoveCheckedTracks}
+              title="Delete checked tracks"
+              aria-label="Delete checked tracks"
+            >
+              <Trash2 size={11} />
+              Delete checked ({tracks.filter((t) => checkedTrackIds.has(t.id)).length})
+            </button>
+          )}
           {selectedTrack && (
             <div className="flex items-center gap-0.5">
               <button
@@ -466,8 +484,21 @@ export function Playlist({
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-medium text-[var(--fg)]">
-                    {track.name}
+                  <span className="flex min-w-0 items-center gap-1">
+                    {track.id >= 2 && (
+                      <input
+                        type="checkbox"
+                        className="h-3 w-3 shrink-0 accent-[var(--acc)]"
+                        checked={checkedTrackIds.has(track.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => onToggleTrackChecked(track.id)}
+                        title={`Select ${track.name} for deletion`}
+                        aria-label={`Select ${track.name}`}
+                      />
+                    )}
+                    <span className="truncate font-medium text-[var(--fg)]">
+                      {track.name}
+                    </span>
                   </span>
                   <span className="font-mono-num text-[10px] text-[var(--fg-2)]">
                     #{track.id}
@@ -507,7 +538,7 @@ export function Playlist({
                         fill={armedTrackId === track.id ? "currentColor" : "none"}
                       />
                     </button>
-                    {tracks.length > 1 && (
+                    {track.id >= 2 && tracks.length > 1 && (
                       <button
                         className="daw-btn px-1 py-0 text-[10px]"
                         onClick={(e) => {
