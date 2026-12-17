@@ -10,6 +10,7 @@ pub mod dynamics;
 mod factory;
 pub mod pitch;
 mod rack;
+pub mod tonal;
 mod saturation;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
@@ -19,6 +20,7 @@ pub use pitch::{
     PitchCorrectPlugin, PitchDetection, PitchDetector, PITCH_CORRECT_LATENCY_SAMPLES,
 };
 pub use rack::{DspPlugin, MockGainPlugin, PluginMeter, PluginRack};
+pub use tonal::BaxandallPlugin;
 pub use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 
 #[cfg(test)]
