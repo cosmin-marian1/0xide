@@ -1,6 +1,11 @@
-import { FileAudio, Play, Search } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { TrackId } from "../lib/ipc";
+import { FileAudio, FolderOpen, Play, Search, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  listAudioFiles,
+  previewAudio,
+  type AudioFileEntry,
+  type TrackId,
+} from "../lib/ipc";
 
 interface BrowserProps {
   selectedTrackId: TrackId;
@@ -8,30 +13,101 @@ interface BrowserProps {
   onLoadBeat: (path: string) => void;
 }
 
-const SAMPLE_LIBRARY = [
-  { name: "trap_beat_140.wav", path: "samples/trap_beat_140.wav", kind: "beat" },
-  { name: "lofi_chords_88.wav", path: "samples/lofi_chords_88.wav", kind: "beat" },
-  { name: "vocal_take_01.wav", path: "samples/vocal_take_01.wav", kind: "vocal" },
-  { name: "vocal_adlib_02.wav", path: "samples/vocal_adlib_02.wav", kind: "vocal" },
-  { name: "808_sub_c.wav", path: "samples/808_sub_c.wav", kind: "beat" },
-];
-
 export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProps) {
+  const [directory, setDirectory] = useState(".");
+  const [files, setFiles] = useState<AudioFileEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [customPath, setCustomPath] = useState("");
   const [previewing, setPreviewing] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef<string | null>(null);
+
+  const stopPreview = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setPreviewing(null);
+  }, []);
+
+  useEffect(() => () => stopPreview(), [stopPreview]);
+
+  const loadDir = useCallback(async (dir: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const entries = await listAudioFiles(dir);
+      setFiles(entries);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setFiles([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDir(directory);
+  }, [directory, loadDir]);
+
+  const handlePreview = async (path: string) => {
+    if (previewing === path) {
+      stopPreview();
+      return;
+    }
+    stopPreview();
+    setPreviewing(path);
+    try {
+      const buf = await previewAudio(path);
+      if (buf.byteLength === 0) return;
+      const mime = path.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/wav";
+      const blob = new Blob([buf], { type: mime });
+      const url = URL.createObjectURL(blob);
+      urlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => stopPreview();
+      await audio.play();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      stopPreview();
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return SAMPLE_LIBRARY;
-    return SAMPLE_LIBRARY.filter((item) => item.name.toLowerCase().includes(q));
-  }, [query]);
+    if (!q) return files;
+    return files.filter((item) => item.name.toLowerCase().includes(q));
+  }, [files, query]);
 
   return (
     <aside className="glass-panel flex w-56 shrink-0 flex-col gap-2 border-y-0 border-l-0 p-2.5">
       <div className="flex items-center justify-between text-xs font-semibold text-[var(--fg)]">
         <span>Browser</span>
         <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
+      </div>
+
+      <div className="flex gap-1">
+        <input
+          type="text"
+          value={directory}
+          onChange={(e) => setDirectory(e.target.value)}
+          placeholder="Director audio..."
+          className="daw-input min-w-0 flex-1"
+          aria-label="Director audio"
+        />
+        <button
+          className="daw-btn px-1.5"
+          onClick={() => void loadDir(directory)}
+          title="Reîncarcă directorul"
+        >
+          <FolderOpen size={12} />
+        </button>
       </div>
 
       <div className="relative">
@@ -49,63 +125,53 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
         />
       </div>
 
-      <div className="flex gap-1">
-        <input
-          type="text"
-          value={customPath}
-          onChange={(e) => setCustomPath(e.target.value)}
-          placeholder="/cale/fisier.wav"
-          className="daw-input min-w-0 flex-1"
-          aria-label="Cale fișier audio"
-        />
-        <button
-          className="daw-btn px-2"
-          disabled={!customPath.trim()}
-          onClick={() => {
-            onLoadClip(selectedTrackId, customPath.trim());
-            setCustomPath("");
-          }}
-        >
-          Load
-        </button>
-      </div>
+      {error && (
+        <div className="rounded border border-[var(--negative)] p-1.5 text-[11px] text-[var(--negative)]">
+          {error}
+        </div>
+      )}
 
-      <ul className="flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5 text-xs">
-        {filtered.map((item) => (
-          <li
-            key={item.path}
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.setData("text/0xide-audio-path", item.path);
-              e.dataTransfer.effectAllowed = "copy";
-            }}
-            className="glass-deep group flex items-center justify-between gap-1 rounded px-2 py-1.5 hover:border-[var(--acc)]"
-          >
-            <button
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-              onDoubleClick={() =>
-                item.kind === "beat"
-                  ? onLoadBeat(item.path)
-                  : onLoadClip(selectedTrackId, item.path)
-              }
-              title="Dublu-click sau trage în Playlist"
-            >
-              <FileAudio size={13} className="shrink-0 text-[var(--acc)]" />
-              <span className="truncate text-[var(--fg)]">{item.name}</span>
-            </button>
-            <button
-              className="daw-btn px-1.5 py-0.5"
-              data-active={previewing === item.path}
-              onClick={() =>
-                setPreviewing((cur) => (cur === item.path ? null : item.path))
-              }
-              title="Preview"
-            >
-              <Play size={11} />
-            </button>
-          </li>
-        ))}
-        {filtered.length === 0 && (
+      <ul className="m-0 flex flex-1 list-none flex-col gap-1 overflow-y-auto p-0 pr-0.5 text-xs">
+        {loading && (
+          <li className="py-4 text-center text-[var(--fg-2)]">Se încarcă...</li>
+        )}
+        {!loading &&
+          filtered.map((item) => {
+            const isPlaying = previewing === item.path;
+            return (
+              <li
+                key={item.path}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("text/0xide-audio-path", item.path);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+                className="glass-deep group flex items-center justify-between gap-1 rounded px-2 py-1.5 hover:border-[var(--acc)]"
+              >
+                <button
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  onDoubleClick={() =>
+                    item.name.toLowerCase().includes("beat")
+                      ? onLoadBeat(item.path)
+                      : onLoadClip(selectedTrackId, item.path)
+                  }
+                  title="Dublu-click sau trage în Playlist"
+                >
+                  <FileAudio size={13} className="shrink-0 text-[var(--acc)]" />
+                  <span className="truncate text-[var(--fg)]">{item.name}</span>
+                </button>
+                <button
+                  className="daw-btn px-1.5 py-0.5"
+                  data-active={isPlaying}
+                  onClick={() => void handlePreview(item.path)}
+                  title={isPlaying ? "Stop preview" : "Preview audio"}
+                >
+                  {isPlaying ? <Square size={10} /> : <Play size={11} />}
+                </button>
+              </li>
+            );
+          })}
+        {!loading && filtered.length === 0 && (
           <li className="py-4 text-center text-[var(--fg-2)]">Niciun fișier găsit</li>
         )}
       </ul>
