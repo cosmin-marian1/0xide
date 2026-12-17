@@ -1,14 +1,25 @@
-import { Command, Moon, PanelLeft, Sparkles, Sun } from "lucide-react";
+import { Command, Palette, PanelLeft, Sparkles } from "lucide-react";
 import { useState } from "react";
 
+export type AppTheme = "lilac" | "amber" | "crimson" | "emerald" | "ocean" | "light";
+
+const THEMES: Array<{ id: AppTheme; label: string; swatch: string }> = [
+  { id: "lilac", label: "Mov (Default)", swatch: "#c9a7ff" },
+  { id: "amber", label: "Portocaliu", swatch: "#fb923c" },
+  { id: "crimson", label: "Roșu închis", swatch: "#f43f5e" },
+  { id: "emerald", label: "Smarald", swatch: "#34d399" },
+  { id: "ocean", label: "Ocean", swatch: "#60a5fa" },
+  { id: "light", label: "Light", swatch: "#f4f1f9" },
+];
+
 interface MenuBarProps {
-  theme: "dark" | "light";
+  theme: AppTheme;
   dirty: boolean;
   browserOpen: boolean;
   aiOpen: boolean;
   onToggleBrowser: () => void;
   onToggleAi: () => void;
-  onToggleTheme: () => void;
+  onSelectTheme: (theme: AppTheme) => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   onAction: (action: string) => void;
@@ -21,12 +32,13 @@ export function MenuBar({
   aiOpen,
   onToggleBrowser,
   onToggleAi,
-  onToggleTheme,
+  onSelectTheme,
   onOpenPalette,
   onOpenShortcuts,
   onAction,
 }: MenuBarProps) {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
 
   const runFileAction = (action: string) => {
     setFileMenuOpen(false);
@@ -137,14 +149,43 @@ export function MenuBar({
           <Command size={13} />
           <span className="font-mono-num text-[11px] text-[var(--fg-2)]">⌘K</span>
         </button>
-        <button
-          className="daw-btn"
-          onClick={onToggleTheme}
-          title={theme === "dark" ? "Comută la tema Light" : "Comută la tema Dark"}
-          aria-label="Schimbă tema"
-        >
-          {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-        </button>
+        <div className="relative">
+          <button
+            className="daw-btn"
+            data-active={themeMenuOpen}
+            onClick={() => setThemeMenuOpen((v) => !v)}
+            title="Alege tema de fundal"
+            aria-label="Alege tema"
+          >
+            <Palette size={13} />
+            <span>Theme</span>
+          </button>
+          {themeMenuOpen && (
+            <div
+              className="glass-panel absolute top-full right-0 mt-1 flex w-44 flex-col gap-0.5 rounded-md p-1 shadow-lg"
+              onMouseLeave={() => setThemeMenuOpen(false)}
+            >
+              {THEMES.map((item) => (
+                <button
+                  key={item.id}
+                  className={`flex items-center gap-2 rounded px-2.5 py-1.5 text-left text-[var(--fg)] hover:bg-[var(--acc-soft)] ${
+                    theme === item.id ? "bg-[var(--acc-soft)] font-semibold" : ""
+                  }`}
+                  onClick={() => {
+                    onSelectTheme(item.id);
+                    setThemeMenuOpen(false);
+                  }}
+                >
+                  <span
+                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+                    style={{ backgroundColor: item.swatch }}
+                  />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

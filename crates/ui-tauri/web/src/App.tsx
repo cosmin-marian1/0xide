@@ -2,7 +2,7 @@ import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState 
 import { AiPanel } from "./components/AiPanel";
 import { Browser } from "./components/Browser";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
-import { MenuBar } from "./components/MenuBar";
+import { MenuBar, type AppTheme } from "./components/MenuBar";
 import { Mixer } from "./components/Mixer";
 import { Playlist, type PlaylistSelection } from "./components/Playlist";
 import { Rack } from "./components/Rack";
@@ -99,7 +99,20 @@ export function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
   const [rangeSelection, setRangeSelection] = useState<PlaylistSelection | null>(null);
   const [, setBottomTab] = useState<"rack" | "mixer">("rack");
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<AppTheme>(() => {
+    const saved = window.localStorage.getItem("0xide-theme");
+    if (
+      saved === "lilac" ||
+      saved === "amber" ||
+      saved === "crimson" ||
+      saved === "emerald" ||
+      saved === "ocean" ||
+      saved === "light"
+    ) {
+      return saved;
+    }
+    return "lilac";
+  });
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -115,7 +128,8 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme === "light" ? "light" : "";
+    document.documentElement.dataset.theme = theme === "lilac" ? "" : theme;
+    window.localStorage.setItem("0xide-theme", theme);
   }, [theme]);
 
   const syncProject = useCallback(async (refreshPeaks = true) => {
@@ -396,8 +410,12 @@ export function App() {
       { id: "redo", label: "Redo", shortcut: "Ctrl+Shift+Z", run: () => void dispatch("Redo") },
       {
         id: "theme",
-        label: `Comută tema (${theme === "dark" ? "Light" : "Dark"})`,
-        run: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+        label: "Schimbă tema (Mov / Portocaliu / Roșu / Smarald / Ocean / Light)",
+        run: () =>
+          setTheme((t) => {
+            const order: AppTheme[] = ["lilac", "amber", "crimson", "emerald", "ocean", "light"];
+            return order[(order.indexOf(t) + 1) % order.length];
+          }),
       },
       {
         id: "tab-rack",
@@ -506,7 +524,7 @@ export function App() {
         aiOpen={aiOpen}
         onToggleBrowser={() => setBrowserOpen((v) => !v)}
         onToggleAi={() => setAiOpen((open) => !open)}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onSelectTheme={setTheme}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onAction={(action) => {
