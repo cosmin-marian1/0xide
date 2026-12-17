@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use ai_mixer::{AiConfig, AiMixer};
 use serde_json::{json, Value};
+use shared::plugins::{PluginDescriptor, PLUGIN_CATALOG};
 use shared::{
     AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, EngineCommand, MeterSnapshot,
     TrackId, VocalChainParams,
@@ -90,6 +91,30 @@ pub async fn track_clips(
 }
 
 #[tauri::command]
+pub async fn plugin_meters(
+    state: State<'_, EngineState>,
+    track: TrackId,
+) -> Result<Vec<Value>, String> {
+    state
+        .run(move |audio| {
+            audio.engine.plugin_meters(track).into_iter().map(|(id, meter)| {
+            json!({
+                "id": id, "active": meter.active, "gain_reduction_db": meter.gain_reduction_db,
+                "input_peak": meter.input_peak, "output_peak": meter.output_peak,
+                "value_a": meter.value_a, "value_b": meter.value_b,
+                "value_c": meter.value_c, "value_d": meter.value_d,
+            })
+        }).collect()
+        })
+        .await
+}
+
+#[tauri::command]
+pub fn plugin_catalog() -> &'static [PluginDescriptor] {
+    PLUGIN_CATALOG
+}
+
+#[tauri::command]
 pub async fn project_snapshot(state: State<'_, EngineState>) -> Result<Value, String> {
     state.run(|audio| {
         let project = audio.engine.project_snapshot();
@@ -100,7 +125,7 @@ pub async fn project_snapshot(state: State<'_, EngineState>) -> Result<Value, St
             json!({
                 "id": track.id, "name": track.name, "kind": track.kind, "clips": clips,
                 "params": track.params, "order": track.order, "device_enabled": track.device_enabled,
-                "plugins": track.plugins,
+                "plugins": track.plugins, "plugin_latency_samples": track.plugin_latency_samples,
                 "gain": track.gain, "reverb_send": track.reverb_send, "delay_send": track.delay_send,
                 "enabled": track.enabled, "mute": track.mute, "solo": track.solo,
             })

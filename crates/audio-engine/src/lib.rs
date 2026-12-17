@@ -11,12 +11,19 @@ use std::{ops::Range, path::Path};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use dsp::plugins::{create_plugin, PluginMeter, PluginRack};
 pub use dsp::SPECTRUM_BINS;
 use dsp::{is_valid_order, Device, SpectrumAnalyzer, DEFAULT_ORDER, SPECTRUM_FFT_SIZE};
-use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings, SpectrumTap};
+use graph::{
+    Capture, Compensation, Control, Graph, LiveWaveform, Mixer, PluginMeters, RenderCommand,
+    RenderTrack, Retired, Settings, SpectrumTap,
+};
 use recording::{RecordingSink, RecordingSummary};
 use rtrb::{Consumer, Producer, RingBuffer};
-use shared::plugins::PluginInstanceSettings;
+use shared::plugins::{
+    clamp_params, default_params, PluginInstanceId, PluginInstanceSettings, MAX_PLUGIN_INSTANCES,
+    MAX_PLUGIN_PARAMS,
+};
 use shared::{
     AuxBus, ClipId, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
     WaveformPeaks, MAX_TRACKS,
@@ -82,8 +89,25 @@ impl Track {
     fn renderer(&self, clips: &[Clip], rate: u32) -> Box<RenderTrack> {
         let mut track = RenderTrack::new(self.id, Vec::new(), self.settings, rate);
         track.set_clips(render_clips(clips, rate));
+        track.plugins = build_plugin_rack(&self.plugins, rate).expect("validated project rack");
         Box::new(track)
     }
+}
+
+fn plugin_index(plugins: &[PluginInstanceSettings], id: PluginInstanceId) -> Result<usize> {
+    plugins
+        .iter()
+        .position(|plugin| plugin.id == id)
+        .ok_or_else(|| format!("Unknown plugin instance {id}").into())
+}
+
+fn build_plugin_rack(plugins: &[PluginInstanceSettings], rate: u32) -> Result<PluginRack> {
+    let mut rack = PluginRack::new(rate as f32);
+    for instance in plugins {
+        rack.add(instance.id, create_plugin(instance.kind, &instance.params)?)?;
+        rack.set_enabled(instance.id, instance.enabled)?;
+    }
+    Ok(rack)
 }
 
 #[derive(Clone)]
@@ -132,6 +156,7 @@ pub struct TrackSnapshot {
     pub kind: TrackKind,
     pub clips: Vec<ClipSnapshot>,
     pub plugins: Vec<PluginInstanceSettings>,
+    pub plugin_latency_samples: Option<u32>,
     pub params: VocalChainParams,
     pub order: [u8; 5],
     pub device_enabled: [bool; 7],
@@ -198,10 +223,12 @@ struct Active {
     _output: cpal::Stream,
     input: Option<cpal::Stream>,
     microphone: Option<Producer<f32>>,
-    control: Producer<Control>,
-    retired: Consumer<Box<RenderTrack>>,
+    control: Producer<RenderCommand>,
+    retired: Consumer<Retired>,
+    rack_latencies: [Option<u32>; MAX_TRACKS],
     recorded: Consumer<Capture>,
     meters: triple_buffer::Output<MeterSnapshot>,
+    plugin_meters: triple_buffer::Output<PluginMeters>,
     waveform: triple_buffer::Output<Option<WaveformPeaks>>,
     spectrum: triple_buffer::Output<Option<[f32; SPECTRUM_FFT_SIZE]>>,
     spectrum_analyzer: SpectrumAnalyzer,
@@ -476,6 +503,79 @@ impl Engine {
                 }
                 self.set_track_chain_order(id, order)
             }
+            EngineCommand::AddPlugin {
+                track,
+                id,
+                kind,
+                params,
+            } => self.change_plugins(track, |plugins| {
+                if plugins.len() >= MAX_PLUGIN_INSTANCES
+                    || plugins.iter().any(|entry| entry.id == id)
+                {
+                    return Err("Plugin rack is full or instance ID is already in use".into());
+                }
+                let params = if params.is_empty() {
+                    default_params(kind)
+                } else {
+                    clamp_params(kind, &params)
+                }
+                .ok_or("Unknown plugin kind or invalid parameter count")?;
+                plugins.push(PluginInstanceSettings {
+                    id,
+                    kind,
+                    enabled: true,
+                    params,
+                });
+                Ok(())
+            }),
+            EngineCommand::RemovePlugin { track, instance } => {
+                self.change_plugins(track, |plugins| {
+                    let index = plugin_index(plugins, instance)?;
+                    plugins.remove(index);
+                    Ok(())
+                })
+            }
+            EngineCommand::ReorderPlugins { track, order } => {
+                self.change_plugins(track, |plugins| {
+                    if order.len() != plugins.len() {
+                        return Err("Plugin order must contain each instance once".into());
+                    }
+                    let mut reordered = Vec::with_capacity(order.len());
+                    for id in order {
+                        if reordered
+                            .iter()
+                            .any(|entry: &PluginInstanceSettings| entry.id == id)
+                        {
+                            return Err("Duplicate instance in plugin order".into());
+                        }
+                        reordered.push(plugins[plugin_index(plugins, id)?].clone());
+                    }
+                    *plugins = reordered;
+                    Ok(())
+                })
+            }
+            EngineCommand::SetPluginEnabled {
+                track,
+                instance,
+                enabled,
+            } => self.change_plugins(track, |plugins| {
+                let index = plugin_index(plugins, instance)?;
+                plugins[index].enabled = enabled;
+                Ok(())
+            }),
+            EngineCommand::SetPluginParams {
+                track,
+                instance,
+                params,
+            } => self.set_plugin_params(track, instance, &params),
+            EngineCommand::ResetPlugin { track, instance } => {
+                self.change_plugins(track, |plugins| {
+                    let index = plugin_index(plugins, instance)?;
+                    let plugin = &mut plugins[index];
+                    plugin.params = default_params(plugin.kind).ok_or("Unknown plugin kind")?;
+                    Ok(())
+                })
+            }
             EngineCommand::SetTrackDeviceEnabled(id, enabled) => {
                 self.change_settings(id, |settings| settings.device_enabled = enabled)
             }
@@ -506,22 +606,19 @@ impl Engine {
             return Err("The previous capture is still active".into());
         }
         let slot = self.slot(id)?;
-        let settings = self.project.tracks[slot].as_ref().unwrap().settings;
         self.start()?;
         let sample_rate = self.active.as_ref().unwrap().sample_rate;
         let (sink, sink_producer) = RecordingSink::start(sample_rate)?;
+        let renderer = self.project.tracks[slot]
+            .as_ref()
+            .unwrap()
+            .renderer(&[], sample_rate);
         let active = self.active_mut()?;
         if active.control.is_full() {
             return Err("Audio command queue is full".into());
         }
-        let mut renderer = RenderTrack::new(id, Vec::new(), settings, sample_rate);
-        renderer.frame_len = 0;
         active.start_input()?;
-        active.send(Control::StartRecord(
-            slot,
-            Box::new(renderer),
-            sink_producer,
-        ))?;
+        active.send(Control::StartRecord(slot, renderer, sink_producer))?;
         self.clips_before_capture = self.project.tracks[slot].as_ref().unwrap().clips.clone();
         self.capture_pending = Some(slot);
         self.capture_sink = Some(sink);
@@ -579,6 +676,56 @@ impl Engine {
         Ok(())
     }
 
+    fn set_plugin_params(
+        &mut self,
+        track: TrackId,
+        id: PluginInstanceId,
+        params: &[f32],
+    ) -> Result<()> {
+        let slot = self.slot(track)?;
+        let plugins = &self.project.tracks[slot].as_ref().unwrap().plugins;
+        let index = plugin_index(plugins, id)?;
+        let params =
+            clamp_params(plugins[index].kind, params).ok_or("Invalid plugin parameters")?;
+        if plugins[index].params == params {
+            return Ok(());
+        }
+        if let Some(active) = &self.active {
+            let mut next = plugins.clone();
+            next[index].params.clone_from(&params);
+            let rack = build_plugin_rack(&next, active.sample_rate)?;
+            if Some(rack.latency_samples()) != active.rack_latencies[slot] {
+                self.update(Control::PluginRack(slot, rack))?;
+            } else {
+                let mut block = [0.0; MAX_PLUGIN_PARAMS];
+                block[..params.len()].copy_from_slice(&params);
+                self.update(Control::PluginParams(slot, id, block, params.len()))?;
+            }
+        }
+        self.project.tracks[slot].as_mut().unwrap().plugins[index].params = params;
+        Ok(())
+    }
+
+    fn change_plugins(
+        &mut self,
+        id: TrackId,
+        change: impl FnOnce(&mut Vec<PluginInstanceSettings>) -> Result<()>,
+    ) -> Result<()> {
+        let slot = self.slot(id)?;
+        let current = &self.project.tracks[slot].as_ref().unwrap().plugins;
+        let mut plugins = current.clone();
+        change(&mut plugins)?;
+        if *current == plugins {
+            return Ok(());
+        }
+        if let Some(active) = &self.active {
+            let rack = build_plugin_rack(&plugins, active.sample_rate)?;
+            self.update(Control::PluginRack(slot, rack))?;
+        }
+        self.project.tracks[slot].as_mut().unwrap().plugins = plugins;
+        Ok(())
+    }
+
     fn change_settings(&mut self, id: TrackId, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let slot = self.slot(id)?;
         let mut settings = self.project.tracks[slot].as_ref().unwrap().settings;
@@ -604,7 +751,23 @@ impl Engine {
     }
 
     pub fn output_sample_rate(&self) -> u32 {
-        self.active.as_ref().map_or(OFFLINE_RATE, |active| active.sample_rate)
+        self.active
+            .as_ref()
+            .map_or(OFFLINE_RATE, |active| active.sample_rate)
+    }
+
+    pub fn plugin_meters(&mut self, track: TrackId) -> Vec<(PluginInstanceId, PluginMeter)> {
+        let Some(active) = &mut self.active else {
+            return Vec::new();
+        };
+        active
+            .plugin_meters
+            .read()
+            .iter()
+            .flatten()
+            .find(|(id, _)| *id == track)
+            .map(|(_, meters)| meters.iter().flatten().copied().collect())
+            .unwrap_or_default()
     }
 
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
@@ -691,8 +854,9 @@ impl Engine {
             .project
             .tracks
             .iter()
-            .flatten()
-            .map(|track| TrackSnapshot {
+            .enumerate()
+            .filter_map(|(slot, track)| track.as_ref().map(|track| (slot, track)))
+            .map(|(slot, track)| TrackSnapshot {
                 id: track.id,
                 name: track.name.clone(),
                 kind: track.kind,
@@ -707,6 +871,10 @@ impl Engine {
                     })
                     .collect(),
                 plugins: track.plugins.clone(),
+                plugin_latency_samples: self
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.rack_latencies[slot]),
                 params: track.settings.params,
                 order: track.settings.order.map(Device::id),
                 device_enabled: track.settings.device_enabled,
@@ -912,6 +1080,7 @@ impl Engine {
                 mixer.tracks[slot] = Some(track.renderer(&track.clips, sample_rate));
             }
         }
+        *mixer.compensation = Compensation::new(mixer.latencies());
         mixer
     }
 
@@ -929,8 +1098,7 @@ impl Engine {
             |active| active.sample_rate,
         );
         let mut mixer = self.mixer(sample_rate);
-        let len = mixer.len();
-        if len == 0 {
+        if mixer.len() == 0 {
             return Err("There is no audio to export".into());
         }
 
@@ -944,6 +1112,7 @@ impl Engine {
             },
         )?;
         let soloed = mixer.soloed();
+        let len = mixer.render_len();
         let mut index = 0;
         while index < len || mixer.has_tail() {
             let mix = mixer.frame(index, None, soloed, None);
@@ -1085,21 +1254,25 @@ impl Engine {
         let sample_rate = config.sample_rate.0;
         const COMMAND_CAPACITY: usize = 64;
         let (control, commands) = RingBuffer::new(COMMAND_CAPACITY);
-        let (retired, reclaim) = RingBuffer::new((COMMAND_CAPACITY + 1) * MAX_TRACKS);
+        let (retired, reclaim) = RingBuffer::new((COMMAND_CAPACITY + 1) * (MAX_TRACKS + 1));
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
         let (recorded, take) = RingBuffer::new(64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
+        let (plugin_meters, plugin_snapshot) = triple_buffer::triple_buffer(&[None; MAX_TRACKS]);
         let (waveform, peaks) = triple_buffer::triple_buffer(&None);
         let (spectrum, spectrum_reader) = triple_buffer::triple_buffer(&None);
+        let mixer = self.mixer(sample_rate);
+        let rack_latencies = mixer.latencies();
         let graph = Graph {
             spectrum: SpectrumTap::new(spectrum),
-            tracks: self.mixer(sample_rate),
+            tracks: mixer,
             control: commands,
             retired,
             input,
             recorded,
             recording_sink: None,
             meters,
+            plugin_meters,
             waveform: LiveWaveform::new(waveform, sample_rate),
             sample_rate,
             cursor: (self.initial_seek * sample_rate as f32).round() as usize,
@@ -1122,8 +1295,10 @@ impl Engine {
             microphone: Some(microphone),
             control,
             retired: reclaim,
+            rack_latencies,
             recorded: take,
             meters: snapshot,
+            plugin_meters: plugin_snapshot,
             waveform: peaks,
             spectrum: spectrum_reader,
             spectrum_analyzer: SpectrumAnalyzer::new(sample_rate),
@@ -1136,10 +1311,49 @@ impl Engine {
 
 impl Active {
     fn send(&mut self, command: Control) -> Result<()> {
-        while self.retired.pop().is_ok() {}
+        while let Ok(retired) = self.retired.pop() {
+            match retired {
+                Retired::Rack(rack) => drop(rack),
+                Retired::Compensation(compensation) => drop(compensation),
+                Retired::Track(track) => drop(track),
+            }
+        }
+        let mut latencies = self.rack_latencies;
+        match &command {
+            Control::Replace(slot, next) => {
+                latencies[*slot] = next.as_ref().map(|track| track.plugins.latency_samples());
+            }
+            Control::StartRecord(slot, next, _) => {
+                latencies[*slot] = Some(next.plugins.latency_samples());
+            }
+            Control::MoveClips(tracks) => {
+                for (slot, track) in tracks {
+                    latencies[*slot] = Some(track.plugins.latency_samples());
+                }
+            }
+            Control::RestoreTracks { tracks, .. } => {
+                for (slot, track) in tracks.iter().enumerate() {
+                    if let Some(track) = track {
+                        latencies[slot] =
+                            track.as_ref().map(|track| track.plugins.latency_samples());
+                    }
+                }
+            }
+            Control::PluginRack(slot, rack) => {
+                latencies[*slot] = Some(rack.latency_samples());
+            }
+            _ => {}
+        }
+        let compensation =
+            (latencies != self.rack_latencies).then(|| Box::new(Compensation::new(latencies)));
         self.control
-            .push(command)
-            .map_err(|_| "Audio command queue is full".into())
+            .push(RenderCommand {
+                control: command,
+                compensation,
+            })
+            .map_err(|_| "Audio command queue is full")?;
+        self.rack_latencies = latencies;
+        Ok(())
     }
 
     fn start_input(&mut self) -> Result<()> {
@@ -1242,6 +1456,43 @@ fn empty_snapshot() -> MeterSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_commands_preserve_order_and_participate_in_undo() -> Result<()> {
+        let mut engine = Engine::new();
+        let track = TrackId(0);
+        for id in [1, 2] {
+            engine.send_command(EngineCommand::AddPlugin {
+                track,
+                id,
+                kind: 107,
+                params: Vec::new(),
+            })?;
+        }
+        assert!(engine
+            .send_command(EngineCommand::ReorderPlugins {
+                track,
+                order: vec![1, 1],
+            })
+            .is_err());
+        engine.send_command(EngineCommand::ReorderPlugins {
+            track,
+            order: vec![2, 1],
+        })?;
+        engine.send_command(EngineCommand::SetPluginEnabled {
+            track,
+            instance: 2,
+            enabled: false,
+        })?;
+        let snapshot = engine.project_snapshot();
+        assert_eq!(snapshot.tracks[0].plugins[0].id, 2);
+        assert!(!snapshot.tracks[0].plugins[0].enabled);
+        engine.send_command(EngineCommand::Undo)?;
+        assert!(engine.project_snapshot().tracks[0].plugins[0].enabled);
+        engine.send_command(EngineCommand::Redo)?;
+        assert!(!engine.project_snapshot().tracks[0].plugins[0].enabled);
+        Ok(())
+    }
 
     #[test]
     fn history_replays_project_edits_and_discards_redo_after_a_new_edit() {
@@ -1445,8 +1696,7 @@ mod tests {
             }
             drop(producer);
             engine.capture_sink = Some(sink);
-            engine.clips_before_capture =
-                engine.project.tracks[1].as_ref().unwrap().clips.clone();
+            engine.clips_before_capture = engine.project.tracks[1].as_ref().unwrap().clips.clone();
             engine.finalize_recording(1, false);
             assert!(!engine.recording_error);
             let track = engine.project.tracks[1].as_ref().unwrap();
@@ -1463,12 +1713,7 @@ mod tests {
             let mut loaded = Engine::new();
             loaded.load_project(&project)?;
             assert_eq!(
-                loaded
-                    .project
-                    .tracks[1]
-                    .as_ref()
-                    .unwrap()
-                    .clips[0]
+                loaded.project.tracks[1].as_ref().unwrap().clips[0]
                     .source
                     .samples
                     .len(),
@@ -1568,7 +1813,8 @@ mod tests {
     }
 
     #[test]
-    fn undo_group_coalesces_200_slider_updates_into_single_step_preserving_prior_history() -> Result<()> {
+    fn undo_group_coalesces_200_slider_updates_into_single_step_preserving_prior_history(
+    ) -> Result<()> {
         let mut engine = Engine::new();
         let initial_bpm = engine.project_snapshot().bpm;
         let initial_gain = engine.project_snapshot().tracks[0].gain;
