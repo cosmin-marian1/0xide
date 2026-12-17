@@ -1,10 +1,8 @@
 //! Per-track dynamic plugin rack: ordered, bypassable instances of [`DspPlugin`].
 
-use super::common::SmoothedParam;
+use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 
-pub type PluginInstanceId = u32;
-pub const MAX_PLUGIN_INSTANCES: usize = 16;
-pub const MAX_PLUGIN_PARAMS: usize = 32;
+use super::common::SmoothedParam;
 
 /// Compact metrics published by a plugin for UI meters/visualizations.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

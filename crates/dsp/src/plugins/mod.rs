@@ -6,13 +6,13 @@
 //! through `set_params`, and `process_frame` only does arithmetic.
 
 mod common;
+mod factory;
 mod rack;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
-pub use rack::{
-    MockGainPlugin, PluginInstanceId, PluginMeter, PluginRack, DspPlugin, MAX_PLUGIN_INSTANCES,
-    MAX_PLUGIN_PARAMS,
-};
+pub use factory::create_plugin;
+pub use rack::{DspPlugin, MockGainPlugin, PluginMeter, PluginRack};
+pub use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 
 #[cfg(test)]
 mod tests {

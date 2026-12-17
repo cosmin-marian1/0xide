@@ -1,0 +1,88 @@
+//! Plugin factory: maps stable `shared` plugin kinds to DSP implementations.
+//!
+//! Until each ported plugin lands in P01..P20, unknown-to-this-build kinds are
+//! represented by a transparent placeholder so engine, persistence, UI and AI
+//! integration can be developed and tested independently.
+
+use shared::plugins::{clamp_params, default_params, descriptor};
+
+use super::{DspPlugin, PluginMeter};
+
+struct PlaceholderPlugin {
+    params: Vec<f32>,
+}
+
+impl PlaceholderPlugin {
+    fn new(params: Vec<f32>) -> Self {
+        Self { params }
+    }
+}
+
+impl DspPlugin for PlaceholderPlugin {
+    fn prepare(&mut self, _sample_rate: f32) {}
+
+    fn reset(&mut self) {}
+
+    fn set_params(&mut self, params: &[f32]) {
+        if params.len() == self.params.len() {
+            self.params.clear();
+            self.params.extend_from_slice(params);
+        }
+    }
+
+    fn process_frame(&mut self, left: f32, right: f32) -> (f32, f32) {
+        (left, right)
+    }
+
+    fn latency_samples(&self) -> u32 {
+        0
+    }
+
+    fn meter(&self) -> PluginMeter {
+        PluginMeter {
+            active: true,
+            ..PluginMeter::default()
+        }
+    }
+}
+
+/// Construct a hosted plugin instance for `kind`, validating/clamping its
+/// parameter block against the shared descriptor catalog. Returns `None` for
+/// an unknown kind or a parameter block with the wrong length.
+pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, String> {
+    let d = descriptor(kind).ok_or_else(|| format!("unknown plugin kind {kind}"))?;
+    let source = if params.is_empty() {
+        default_params(kind).unwrap_or_default()
+    } else {
+        params.to_vec()
+    };
+    let clamped = clamp_params(kind, &source)
+        .ok_or_else(|| format!("{} expects {} params, got {}", d.name, d.params.len(), source.len()))?;
+
+    // Real DSP implementations are added per plugin task (P01..P20). The
+    // fallback keeps the engine/UI/AI integration runnable with every catalog
+    // kind while those ports are in progress.
+    Ok(Box::new(PlaceholderPlugin::new(clamped)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::PluginRack;
+
+    #[test]
+    fn factory_rejects_unknown_kind_and_wrong_param_count() {
+        assert!(create_plugin(999, &[]).is_err());
+        assert!(create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &[1.0]).is_err());
+    }
+
+    #[test]
+    fn factory_builds_valid_catalog_plugin_into_rack() {
+        let params = default_params(shared::plugins::PLUGIN_KIND_PRESSURE5).unwrap();
+        let plugin = create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &params).unwrap();
+        let mut rack = PluginRack::new(48_000.0);
+        rack.add(1, plugin).unwrap();
+        assert_eq!(rack.len(), 1);
+        assert_eq!(rack.process_frame(0.25, -0.5), (0.25, -0.5));
+    }
+}
