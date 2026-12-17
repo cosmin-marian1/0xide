@@ -40,7 +40,6 @@ interface PlaylistProps {
   onPlaySelection: (startSec: number) => void;
   onDeleteRange: (trackId: TrackId, startSec: number, endSec: number) => void;
   onAddTrack: () => void;
-  onImport: () => void;
   onRemoveTrack: (id: TrackId) => void;
   onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
   onSeek: (sec: number) => void;
@@ -126,7 +125,6 @@ export function Playlist({
   onPlaySelection,
   onDeleteRange,
   onAddTrack,
-  onImport,
   onRemoveTrack,
   onToggleTrackEnabled,
   onSeek,
@@ -162,7 +160,6 @@ export function Playlist({
   const beatSec = 60 / Math.max(40, bpm);
   const barPx = beatSec * 4 * pxPerSec;
   const barCount = Math.ceil(timelineWidth / barPx);
-  const hasAnyClips = tracks.some((t) => t.clips.length > 0);
 
   // Viewport-bounded window (prevents >32767px Cairo surfaces on Wayland/WebKitGTK)
   const visibleLeft = Math.max(0, scrollLeft - 120);
@@ -220,6 +217,8 @@ export function Playlist({
 
   const secondsAt = (lane: HTMLElement, clientX: number) =>
     Math.max(0, (clientX - lane.getBoundingClientRect().left) / pxPerSec);
+  const snapSelectionSeconds = (sec: number) =>
+    snap === "off" ? Math.max(0, sec) : snapSeconds(sec, bpm, snap);
 
   const handleLanePointerDown = (
     track: TrackSnapshot,
@@ -231,7 +230,7 @@ export function Playlist({
     const clipEl = target.closest("[data-clip='true']");
     if (clipEl && tool !== "select" && !event.shiftKey) return;
     const lane = event.currentTarget;
-    const sec = secondsAt(lane, event.clientX);
+    const sec = snapSelectionSeconds(secondsAt(lane, event.clientX));
     lane.setPointerCapture(event.pointerId);
     dragSelectionRef.current = {
       pointerId: event.pointerId,
@@ -249,7 +248,7 @@ export function Playlist({
   ) => {
     const drag = dragSelectionRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const sec = secondsAt(event.currentTarget, event.clientX);
+    const sec = snapSelectionSeconds(secondsAt(event.currentTarget, event.clientX));
     const startSec = Math.min(drag.anchorSec, sec);
     const endSec = Math.max(drag.anchorSec, sec);
     onSelectionChange({ trackId: track.id, startSec, endSec });
@@ -266,7 +265,7 @@ export function Playlist({
       lane.releasePointerCapture(event.pointerId);
     }
     dragSelectionRef.current = null;
-    const sec = secondsAt(lane, event.clientX);
+    const sec = snapSelectionSeconds(secondsAt(lane, event.clientX));
     if (Math.abs(sec - drag.anchorSec) < 0.03) {
       onSelectionChange(null);
       onSeek(sec);
@@ -708,15 +707,6 @@ export function Playlist({
             style={{ left: playheadSec * pxPerSec }}
           />
 
-          {!hasAnyClips && tracks.length > 0 && (
-            <div className="absolute left-5 flex flex-col items-start gap-1.5 text-xs"
-              style={{ top: 40 + tracks.length * 64 }}>
-              <button type="button" className="daw-btn" data-active="true" onClick={onImport}>
-                Importă audio
-              </button>
-              <span className="text-[var(--fg-2)]">WAV / MP3 · sau apasă R pentru înregistrare</span>
-            </div>
-          )}
         </div>
       </div>
     </section>

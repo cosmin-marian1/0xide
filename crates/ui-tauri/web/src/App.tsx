@@ -664,7 +664,6 @@ export function App() {
             onPlaySelection={handlePlayRange}
             onDeleteRange={handleDeleteRange}
             onAddTrack={handleAddTrack}
-            onImport={() => void handleImportAudio()}
             onRemoveTrack={handleRemoveTrack}
             onToggleTrackEnabled={(id, enabled) => {
               setProject((prev) => ({

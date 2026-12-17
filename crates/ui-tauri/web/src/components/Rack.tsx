@@ -8,8 +8,9 @@ import {
   Power,
   RotateCcw,
   Trash2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   DEVICE_META,
@@ -23,7 +24,22 @@ import {
   resetDeviceParams,
 } from "../lib/plugins";
 import type { TrackId, TrackSnapshot, VocalChainParams } from "../lib/ipc";
-import { openPluginWindow } from "../lib/ipc";
+import { PluginEditor } from "./PluginEditor";
+
+interface FloatingPluginWindow {
+  trackId: TrackId;
+  deviceId: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+function deviceWindowWidth(deviceId: number): number {
+  if (deviceId === 2) return 660;
+  if (deviceId === 4) return 540;
+  if (deviceId === 3 || deviceId === 5) return 480;
+  return 420;
+}
 
 interface RackProps {
   track: TrackSnapshot | undefined;
@@ -50,6 +66,17 @@ export function Rack({
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
   const [dragDev, setDragDev] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{ devId: number; after: boolean } | null>(null);
+  const [floatingWindows, setFloatingWindows] = useState<FloatingPluginWindow[]>([]);
+  const [selectedBandByWindow, setSelectedBandByWindow] = useState<Record<string, number>>({});
+  const nextZRef = useRef(60);
+  const dragWindowRef = useRef<{
+    key: string;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
 
   const middleOrder = useMemo(() => {
     if (!track) return DEFAULT_ORDER;
@@ -85,10 +112,86 @@ export function Rack({
     setMenu(null);
     setAddMenu(null);
     selectDevice(devId);
-    const meta = DEVICE_META[devId];
-    void openPluginWindow(track.id, devId, `${meta.name} — ${track.name} (#${track.id})`).catch(
-      (e) => console.error(e),
+    const trackId = track.id;
+    const key = `${trackId}:${devId}`;
+    setFloatingWindows((prev) => {
+      const z = ++nextZRef.current;
+      if (prev.some((w) => `${w.trackId}:${w.deviceId}` === key)) {
+        return prev.map((w) =>
+          `${w.trackId}:${w.deviceId}` === key ? { ...w, z } : w,
+        );
+      }
+      const width = Math.min(deviceWindowWidth(devId), Math.max(320, window.innerWidth - 16));
+      const offset = (prev.length % 6) * 26;
+      const x = Math.max(
+        8,
+        Math.min(
+          window.innerWidth - width - 8,
+          Math.round((window.innerWidth - width) / 2) + offset,
+        ),
+      );
+      const y = Math.max(54, Math.min(window.innerHeight - 200, 84 + offset));
+      return [...prev, { trackId, deviceId: devId, x, y, z }];
+    });
+  };
+
+  const focusFloatingWindow = (trackId: TrackId, deviceId: number) => {
+    const key = `${trackId}:${deviceId}`;
+    const z = ++nextZRef.current;
+    setFloatingWindows((prev) =>
+      prev.map((w) => (`${w.trackId}:${w.deviceId}` === key ? { ...w, z } : w)),
     );
+  };
+
+  const closeFloatingWindow = (trackId: TrackId, deviceId: number) => {
+    setFloatingWindows((prev) =>
+      prev.filter((w) => !(w.trackId === trackId && w.deviceId === deviceId)),
+    );
+  };
+
+  const startFloatingDrag = (
+    win: FloatingPluginWindow,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    const key = `${win.trackId}:${win.deviceId}`;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragWindowRef.current = {
+      key,
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX: win.x,
+      startY: win.y,
+    };
+    event.stopPropagation();
+  };
+
+  const moveFloatingDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragWindowRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startClientX;
+    const dy = event.clientY - drag.startClientY;
+    setFloatingWindows((prev) =>
+      prev.map((w) =>
+        `${w.trackId}:${w.deviceId}` === drag.key
+          ? {
+              ...w,
+              x: Math.max(4, Math.min(window.innerWidth - 140, drag.startX + dx)),
+              y: Math.max(4, Math.min(window.innerHeight - 36, drag.startY + dy)),
+            }
+          : w,
+      ),
+    );
+  };
+
+  const endFloatingDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragWindowRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragWindowRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
   };
 
   const setParam = <K extends keyof VocalChainParams>(
@@ -135,6 +238,7 @@ export function Rack({
     const next = DEVICE_META.map((d) => track.device_enabled[d.id] ?? true);
     next[devId] = false;
     onToggleDevice(track.id, next);
+    closeFloatingWindow(track.id, devId);
     const remaining = visibleIds.filter((id) => id !== devId);
     if (selectedDevice === devId && remaining.length > 0) {
       selectDevice(remaining[0]);
@@ -172,6 +276,7 @@ export function Rack({
       const withOld = current.includes(oldId) ? current : [...current, oldId];
       return { ...prev, [track.id]: withOld.filter((id) => id !== newId) };
     });
+    closeFloatingWindow(track.id, oldId);
     selectDevice(newId);
     setMenu(null);
   };
@@ -536,6 +641,98 @@ export function Rack({
                 );
               })}
             </div>
+          </>,
+          document.body,
+        )}
+
+      {/* Ferestre plutitoare in-app (stil FL Studio), non-modale și mereu deasupra UI-ului */}
+      {floatingWindows.length > 0 &&
+        createPortal(
+          <>
+            {floatingWindows.map((win) => {
+              const winTrack = tracks.find((t) => t.id === win.trackId);
+              if (!winTrack) return null;
+              const meta = DEVICE_META[win.deviceId] ?? DEVICE_META[2];
+              const key = `${win.trackId}:${win.deviceId}`;
+              const enabled = winTrack.device_enabled[win.deviceId] ?? true;
+              const width = Math.min(
+                deviceWindowWidth(win.deviceId),
+                Math.max(320, window.innerWidth - 16),
+              );
+              const band = selectedBandByWindow[key] ?? 0;
+              return (
+                <div
+                  key={key}
+                  role="dialog"
+                  aria-label={`${meta.name} — ${winTrack.name}`}
+                  className="glass-panel fixed flex max-h-[calc(100vh-16px)] flex-col gap-2 overflow-hidden rounded-xl p-2.5 text-xs"
+                  style={{ left: win.x, top: win.y, width, zIndex: win.z }}
+                  onPointerDown={() => focusFloatingWindow(win.trackId, win.deviceId)}
+                >
+                  <div
+                    className="flex shrink-0 cursor-grab touch-none select-none items-center gap-2 border-b border-[var(--edge)] pb-1.5 active:cursor-grabbing"
+                    onPointerDown={(e) => startFloatingDrag(win, e)}
+                    onPointerMove={moveFloatingDrag}
+                    onPointerUp={endFloatingDrag}
+                    onPointerCancel={endFloatingDrag}
+                  >
+                    <span className="font-semibold text-[var(--fg)]">{meta.name}</span>
+                    <span className="text-[11px] text-[var(--fg-muted)]">{meta.subtitle}</span>
+                    <span className="font-mono-num text-[10px] text-[var(--fg-2)]">
+                      {winTrack.name} (#{winTrack.id})
+                    </span>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button
+                        className="daw-btn px-2 py-0.5 text-[11px]"
+                        data-active={enabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = DEVICE_META.map(
+                            (d) => winTrack.device_enabled[d.id] ?? true,
+                          );
+                          next[win.deviceId] = !next[win.deviceId];
+                          onToggleDevice(win.trackId, next);
+                        }}
+                      >
+                        {enabled ? "Enabled" : "Bypassed"}
+                      </button>
+                      <button
+                        className="daw-btn px-2 py-0.5 text-[11px]"
+                        title="Resetează pluginul la valorile implicite"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateParams(
+                            win.trackId,
+                            resetDeviceParams(winTrack.params, win.deviceId),
+                          );
+                        }}
+                      >
+                        <RotateCcw size={12} /> Reset
+                      </button>
+                      <button
+                        className="daw-btn px-1.5 py-0.5"
+                        onClick={() => closeFloatingWindow(win.trackId, win.deviceId)}
+                        aria-label={`Închide ${meta.name}`}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <PluginEditor
+                      track={winTrack}
+                      deviceId={win.deviceId}
+                      params={winTrack.params}
+                      onChangeParams={(next) => onUpdateParams(win.trackId, next)}
+                      selectedBand={band}
+                      onSelectBand={(index) =>
+                        setSelectedBandByWindow((prev) => ({ ...prev, [key]: index }))
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </>,
           document.body,
         )}
