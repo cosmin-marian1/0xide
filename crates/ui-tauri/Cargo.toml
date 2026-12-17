@@ -1,0 +1,17 @@
+[package]
+name = "ui-tauri"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+ai-mixer = { path = "../ai-mixer" }
+audio-engine = { path = "../audio-engine" }
+dsp = { path = "../dsp" }
+shared = { path = "../shared" }
+serde_json = "1"
+tauri = "2"
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["sync"] }
