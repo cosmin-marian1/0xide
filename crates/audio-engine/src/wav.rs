@@ -119,12 +119,12 @@ impl Beat {
         }
         let ratio = f64::from(self.sample_rate) / f64::from(rate);
         let len = (samples.len() as f64 / ratio).ceil() as usize;
+        if ratio > 1.0 {
+            return self.downsample_at_rate(samples, rate, ratio, len);
+        }
         (0..len)
             .map(|index| {
                 let position = index as f64 * ratio;
-                if ratio > 1.0 {
-                    return Self::downsample(samples, position, ratio);
-                }
                 let left = position as usize;
                 let fraction = position.fract() as f32;
                 let a = samples[left];
@@ -133,26 +133,82 @@ impl Beat {
             })
             .collect()
     }
+
+    fn downsample_at_rate(
+        &self,
+        samples: &[Frame],
+        rate: u32,
+        ratio: f64,
+        len: usize,
+    ) -> Vec<Frame> {
+        let (mut divisor, mut remainder) = (self.sample_rate, rate);
+        while remainder != 0 {
+            (divisor, remainder) = (remainder, divisor % remainder);
+        }
+        let period = (rate / divisor) as usize;
+        let radius = 16.0 * ratio;
+        // Bound the weight table for uncommon rates. Standard pairs repeat in at most 640 phases.
+        if period > 1024 || radius > 256.0 || period > len {
+            return (0..len)
+                .map(|index| Self::downsample(samples, index as f64 * ratio, ratio))
+                .collect();
+        }
+
+        let source_rate = u64::from(self.sample_rate);
+        let target_rate = u64::from(rate);
+        let kernels: Vec<_> = (0..period)
+            .map(|phase| {
+                let fraction =
+                    ((phase as u64 * source_rate) % target_rate) as f64 / f64::from(rate);
+                let first = (fraction - radius).ceil() as isize;
+                let last = (fraction + radius).floor() as isize;
+                let weights: Vec<_> = (first..=last)
+                    .map(|offset| Self::sinc_weight(offset as f64 - fraction, ratio, radius))
+                    .collect();
+                (first, weights)
+            })
+            .collect();
+
+        (0..len)
+            .zip(kernels.iter().cycle())
+            .map(|(index, (first, weights))| {
+                let center = (index as u64 * source_rate / target_rate) as isize;
+                let start = center + first;
+                let end = start + weights.len() as isize;
+                let lo = start.max(0);
+                let hi = end.min(samples.len() as isize);
+                let input = &samples[lo as usize..hi as usize];
+                let weights = &weights[(lo - start) as usize..(hi - start) as usize];
+                Self::filter_samples(input, weights.iter().copied())
+            })
+            .collect()
+    }
+
     // Windowed sinc low-pass at the destination Nyquist frequency.
+    fn sinc_weight(distance: f64, ratio: f64, radius: f64) -> f64 {
+        let phase = std::f64::consts::PI * distance / ratio;
+        let sinc = if phase == 0.0 {
+            1.0
+        } else {
+            phase.sin() / phase
+        };
+        let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / radius).cos();
+        sinc * window
+    }
+
     fn downsample(samples: &[Frame], position: f64, ratio: f64) -> Frame {
         let radius = 16.0 * ratio;
         let first = (position - radius).ceil().max(0.0) as usize;
-        let last = (position + radius).floor() as usize;
+        let last = ((position + radius).floor() as usize).min(samples.len() - 1);
+        let weights =
+            (first..=last).map(|index| Self::sinc_weight(index as f64 - position, ratio, radius));
+        Self::filter_samples(&samples[first..=last], weights)
+    }
+
+    fn filter_samples(samples: &[Frame], weights: impl Iterator<Item = f64>) -> Frame {
         let mut sum = (0.0, 0.0);
         let mut weight_sum = 0.0;
-        for (offset, &(left, right)) in samples[first..=last.min(samples.len() - 1)]
-            .iter()
-            .enumerate()
-        {
-            let distance = (first + offset) as f64 - position;
-            let phase = std::f64::consts::PI * distance / ratio;
-            let sinc = if phase == 0.0 {
-                1.0
-            } else {
-                phase.sin() / phase
-            };
-            let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / radius).cos();
-            let weight = sinc * window;
+        for (&(left, right), weight) in samples.iter().zip(weights) {
             sum.0 += f64::from(left) * weight;
             sum.1 += f64::from(right) * weight;
             weight_sum += weight;
@@ -164,6 +220,23 @@ impl Beat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_phases_match_direct_filtering_at_fractional_rates() {
+        let beat = Beat {
+            samples: (0..2048)
+                .map(|index| ((index as f32 * 0.013).sin(), (index as f32 * 0.065).cos()))
+                .collect(),
+            sample_rate: 96_000,
+        };
+        let rate = 44_100;
+        let ratio = f64::from(beat.sample_rate) / f64::from(rate);
+        for (index, (left, right)) in beat.at_rate(&beat.samples, rate).into_iter().enumerate() {
+            let expected = Beat::downsample(&beat.samples, index as f64 * ratio, ratio);
+            assert!((left - expected.0).abs() < 1e-6);
+            assert!((right - expected.1).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn downsampling_preserves_dc_and_rejects_above_nyquist() {
