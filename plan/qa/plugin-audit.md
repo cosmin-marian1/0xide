@@ -1,0 +1,17 @@
+# QA pentru portarea pluginurilor
+
+Runnerul C++ din `tools/plugin-ref/` compilează fișierele LinuxVST originale într-un executabil local de test. Sursa de referință este [Airwindows, revizia `6d87013`](https://github.com/airwindows/airwindows/tree/6d87013e5091dbc907af7d62ab9451c0afb44b6e/plugins/LinuxVST/src/PurestDrive), licențiată MIT. Buildul 0xide folosește Rust. Runnerul necesită C++20 și `curl`; generatorul și comparatorul folosesc Python 3.
+
+```sh
+runner=$(tools/plugin-ref/build.sh PurestDrive)
+fixture=crates/dsp/tests/fixtures
+"$runner" "$fixture/purest-drive-input.f64le" target/plugin-ref/render.f64le 48000 0.5
+python3 tools/plugin-ref/compare.py "$fixture/purest-drive-aw-drive-50.f64le" target/plugin-ref/render.f64le
+```
+
+Fișierele conțin perechi stereo intercalate, float64 little-endian. Inputul fixture-ului este zgomot alb determinist, generat cu `python3 tools/plugin-ref/fixtures.py white "$fixture/purest-drive-input.f64le" --frames 64`. Inputul și referința pot fi folosite offline. Pentru un render Rust, convertește eșantioanele la același format și compară cu același script. Pragul implicit este −100 dBFS RMS.
+
+| Plugin | Verificare | Rezultat | Observații |
+| --- | --- | --- | --- |
+| PurestDrive | Referință C++ vs a doua rulare, 64 cadre la 48 kHz, Drive 0.5 | Diferență zero | SHA-256 referință `a11bae78fb8f572e88e5f4bf79f94188461ad5a91f7c63889e811e53d0ea6fdb` |
+| PurestDrive | Sine 1 kHz la −12 dBFS, 480.000 cadre, Drive 0.5 | Aproximativ 0,046% dintr-un nucleu | Măsurare locală pentru procesarea C++, fără I/O |
