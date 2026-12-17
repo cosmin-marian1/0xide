@@ -674,9 +674,11 @@ export function App() {
         <div id="ai-workspace" className={aiOpen ? "flex shrink-0" : "hidden"}>
           <AiPanel
             track={selectedTrack}
+            tracks={project.tracks}
             isThinking={isAiThinking}
             onThinkingChange={setIsAiThinking}
             onApplyParams={handleUpdateParams}
+            onSyncProject={syncProject}
             onNotify={setStatusMsg}
           />
         </div>

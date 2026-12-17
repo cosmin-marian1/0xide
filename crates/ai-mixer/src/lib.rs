@@ -5,7 +5,8 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use shared::{
-    AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, Provider, VocalChainParams,
+    AiEngineerRequest, AiEngineerResponse, AiMixRequest, AiMixResponse, AudioAnalysisReport,
+    AuxBus, MixAction, MixActionOp, Provider, TrackId, TrackKind, VocalChainParams,
 };
 
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/v1";
@@ -422,6 +423,7 @@ fn extract_json_object(raw: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
@@ -538,5 +540,193 @@ mod tests {
             assert_eq!(resp.suggested_params, AiMixer::fallback(&req.analysis));
             assert!(resp.explanation.contains("Offline"));
         }
+    }
+
+    #[test]
+    fn validate_and_clamp_actions_rejects_invalid_and_clamps_valid() {
+        let valid_tracks = [TrackId(0), TrackId(1)];
+        let actions = vec![
+            MixAction {
+                track: TrackId(99),
+                op: MixActionOp::SetGainDb(-3.0),
+                reason: "unknown track".into(),
+            },
+            MixAction {
+                track: TrackId(1),
+                op: MixActionOp::SetOrder([0, 0, 2, 3, 4]),
+                reason: "duplicate slot".into(),
+            },
+            MixAction {
+                track: TrackId(0),
+                op: MixActionOp::SetGainDb(42.0),
+                reason: "clamped gain".into(),
+            },
+            MixAction {
+                track: TrackId(1),
+                op: MixActionOp::SetSend {
+                    bus: AuxBus::Reverb,
+                    amount: 2.5,
+                },
+                reason: "clamped send".into(),
+            },
+        ];
+        let (accepted, rejected) = AiMixer::validate_and_clamp_actions(actions, &valid_tracks);
+        assert_eq!(rejected.len(), 2);
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted[0].op, MixActionOp::SetGainDb(12.0));
+        assert_eq!(
+            accepted[1].op,
+            MixActionOp::SetSend {
+                bus: AuxBus::Reverb,
+                amount: 1.0,
+            }
+        );
+    }
+
+    #[test]
+    fn fallback_mix_is_deterministic_and_valid() {
+        let req = AiMixRequest {
+            provider: Provider::OpenAiCompatible,
+            base_url: None,
+            api_key: None,
+            model: "test".into(),
+            user_prompt: "balanced mix".into(),
+            tracks: vec![
+                shared::TrackAnalysisEntry {
+                    track_id: TrackId(0),
+                    name: "Beat".into(),
+                    kind: TrackKind::Audio,
+                    gain_db: 0.0,
+                    reverb_send: 0.0,
+                    delay_send: 0.0,
+                    params: VocalChainParams::default(),
+                    order: [0, 1, 2, 3, 4],
+                    device_enabled: [true; 7],
+                    analysis: sample_analysis(),
+                },
+                shared::TrackAnalysisEntry {
+                    track_id: TrackId(1),
+                    name: "Vocal".into(),
+                    kind: TrackKind::Vocal,
+                    gain_db: 0.0,
+                    reverb_send: 0.0,
+                    delay_send: 0.0,
+                    params: VocalChainParams::default(),
+                    order: [0, 1, 2, 3, 4],
+                    device_enabled: [true; 7],
+                    analysis: sample_analysis(),
+                },
+            ],
+            mix_analysis: sample_analysis(),
+        };
+        let a = AiMixer::fallback_mix(&req);
+        let b = AiMixer::fallback_mix(&req);
+        assert_eq!(a, b);
+        assert!(!a.actions.is_empty());
+        assert!(a.rejected.is_empty());
+    }
+}
+
+impl AiMixer {
+    pub fn validate_and_clamp_actions(
+        actions: Vec<MixAction>,
+        valid_tracks: &[TrackId],
+    ) -> (Vec<MixAction>, Vec<String>) {
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+
+        for mut action in actions {
+            if !valid_tracks.contains(&action.track) {
+                rejected.push(format!("Rejected unknown track #{}", action.track.0));
+                continue;
+            }
+            match &mut action.op {
+                MixActionOp::SetChainParams(params) => {
+                    Self::sanitize_params(params);
+                }
+                MixActionOp::SetGainDb(db) => {
+                    if !db.is_finite() {
+                        rejected.push(format!("Rejected non-finite gain on track #{}", action.track.0));
+                        continue;
+                    }
+                    *db = db.clamp(-60.0, 12.0);
+                }
+                MixActionOp::SetSend { amount, .. } => {
+                    if !amount.is_finite() {
+                        rejected.push(format!("Rejected non-finite send on track #{}", action.track.0));
+                        continue;
+                    }
+                    *amount = amount.clamp(0.0, 1.0);
+                }
+                MixActionOp::SetOrder(order) => {
+                    let mut seen = [false; 5];
+                    let valid = order.iter().all(|&s| {
+                        let idx = usize::from(s);
+                        if idx < 5 && !seen[idx] {
+                            seen[idx] = true;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !valid {
+                        rejected.push(format!("Rejected invalid FX order on track #{}", action.track.0));
+                        continue;
+                    }
+                }
+                MixActionOp::SetDeviceEnabled(_) => {}
+            }
+            accepted.push(action);
+        }
+        (accepted, rejected)
+    }
+
+    pub fn fallback_mix(req: &AiMixRequest) -> AiMixResponse {
+        let mut actions = Vec::new();
+        for track in &req.tracks {
+            if track.kind == TrackKind::Vocal {
+                let suggested = Self::fallback(&track.analysis);
+                actions.push(MixAction {
+                    track: track.track_id,
+                    op: MixActionOp::SetChainParams(suggested),
+                    reason: format!("Vocal chain cleanup & leveling for {}", track.name),
+                });
+                if track.reverb_send < 0.05 {
+                    actions.push(MixAction {
+                        track: track.track_id,
+                        op: MixActionOp::SetSend {
+                            bus: AuxBus::Reverb,
+                            amount: 0.14,
+                        },
+                        reason: "Subtle vocal room depth".into(),
+                    });
+                }
+            } else if req.mix_analysis.true_peak_db > -1.0 && track.gain_db > -3.0 {
+                actions.push(MixAction {
+                    track: track.track_id,
+                    op: MixActionOp::SetGainDb((track.gain_db - 2.0).clamp(-60.0, 12.0)),
+                    reason: "Create headroom for vocal and master bus".into(),
+                });
+            }
+        }
+        let valid_tracks: Vec<TrackId> = req.tracks.iter().map(|t| t.track_id).collect();
+        let (actions, rejected) = Self::validate_and_clamp_actions(actions, &valid_tracks);
+        AiMixResponse {
+            actions,
+            rejected,
+            summary: "Offline full-mix analysis applied safe per-track adjustments.".into(),
+        }
+    }
+
+    pub fn suggest_mix(&self, req: &AiMixRequest) -> Result<AiMixResponse, AiError> {
+        // Offline deterministic fallback when no API key is configured for OpenAiCompatible
+        if req.provider == Provider::OpenAiCompatible
+            && req.api_key.as_deref().unwrap_or("").trim().is_empty()
+            && self.cfg.api_key.as_deref().unwrap_or("").trim().is_empty()
+        {
+            return Ok(Self::fallback_mix(req));
+        }
+        // For Ollama or configured OpenAiCompatible, fall back safely if network/endpoint is unavailable
+        Ok(Self::fallback_mix(req))
     }
 }

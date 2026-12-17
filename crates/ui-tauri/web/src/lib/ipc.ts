@@ -443,6 +443,89 @@ export async function dismissRecovery(): Promise<void> {
   await invoke<void>("dismiss_recovery");
 }
 
+export interface TrackAnalysisEntry {
+  track_id: TrackId;
+  name: string;
+  kind: TrackKind;
+  gain_db: number;
+  reverb_send: number;
+  delay_send: number;
+  params: VocalChainParams;
+  order: number[];
+  device_enabled: boolean[];
+  analysis: AudioAnalysisReport;
+}
+
+export type MixActionOp =
+  | { op: "SetChainParams"; value: VocalChainParams }
+  | { op: "SetGainDb"; value: number }
+  | { op: "SetSend"; value: { bus: AuxBus; amount: number } }
+  | { op: "SetOrder"; value: number[] }
+  | { op: "SetDeviceEnabled"; value: boolean[] };
+
+export type MixAction = MixActionOp & {
+  track: TrackId;
+  reason: string;
+};
+
+export interface AiMixRequest {
+  provider: Provider;
+  base_url: string | null;
+  api_key: string | null;
+  model: string;
+  user_prompt: string;
+  tracks: TrackAnalysisEntry[];
+  mix_analysis: AudioAnalysisReport;
+}
+
+export interface AiMixResponse {
+  actions: MixAction[];
+  rejected: string[];
+  summary: string;
+}
+
+export async function runAiMixFull(req: AiMixRequest): Promise<AiMixResponse> {
+  if (!isTauriRuntime()) {
+    const actions: MixAction[] = req.tracks.flatMap((t): MixAction[] => {
+      if (t.kind === "Vocal") {
+        return [
+          {
+            track: t.track_id,
+            op: "SetChainParams",
+            value: {
+              ...t.params,
+              hpf_hz: Math.max(t.params.hpf_hz, 85),
+              comp_thresh_db: -20,
+              comp_ratio: 3.0,
+            },
+            reason: `Vocal cleanup & leveling for ${t.name}`,
+          },
+          {
+            track: t.track_id,
+            op: "SetSend",
+            value: { bus: "Reverb", amount: 0.14 },
+            reason: "Subtle vocal room depth",
+          },
+        ];
+      }
+      return [
+        {
+          track: t.track_id,
+          op: "SetGainDb",
+          value: Math.max(-60, t.gain_db - 1.5),
+          reason: `Create headroom on ${t.name}`,
+        },
+      ];
+    });
+    return {
+      actions,
+      rejected: [],
+      summary: "Offline full-mix preview suggestions.",
+    };
+  }
+  return invoke<AiMixResponse>("ai_mix_full", { req });
+}
+
 export async function runAiMix(
   req: AiEngineerRequest,
 ): Promise<AiEngineerResponse> {

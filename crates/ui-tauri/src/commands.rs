@@ -135,6 +135,16 @@ pub async fn analyze_track(
 }
 
 #[tauri::command]
+pub async fn ai_mix_full(req: shared::AiMixRequest) -> Result<shared::AiMixResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mixer = AiMixer::new(AiConfig::from_env());
+        mixer.suggest_mix(&req).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("AI mix task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn ai_mix(req: AiEngineerRequest) -> Result<AiEngineerResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut response = AiMixer::from_env()

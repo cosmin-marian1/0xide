@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::analysis_input,
             commands::analyze_track,
             commands::ai_mix,
+            commands::ai_mix_full,
             commands::subscribe_telemetry,
             commands::acknowledge_telemetry,
             commands::unsubscribe_telemetry,

@@ -3,8 +3,13 @@ import { useState } from "react";
 import { clampVocalParams, diffVocalParams } from "../lib/ai";
 import {
   analyzeTrack,
+  linearToDb,
   runAiMix,
+  runAiMixFull,
+  sendCommand,
   type AiEngineerResponse,
+  type AiMixResponse,
+  type MixAction,
   type Provider,
   type TrackId,
   type TrackSnapshot,
@@ -13,17 +18,21 @@ import {
 
 interface AiPanelProps {
   track: TrackSnapshot | undefined;
+  tracks: TrackSnapshot[];
   isThinking: boolean;
   onThinkingChange: (thinking: boolean) => void;
   onApplyParams: (trackId: TrackId, params: VocalChainParams) => void;
+  onSyncProject: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
 export function AiPanel({
   track,
+  tracks,
   isThinking,
   onThinkingChange,
   onApplyParams,
+  onSyncProject,
   onNotify,
 }: AiPanelProps) {
   const [provider, setProvider] = useState<Provider>("Ollama");
@@ -35,7 +44,122 @@ export function AiPanel({
     original: VocalChainParams;
     response: AiEngineerResponse;
   } | null>(null);
+  const [mixProposal, setMixProposal] = useState<AiMixResponse | null>(null);
+  const [checkedActions, setCheckedActions] = useState<Record<number, boolean>>({});
   const [error, setError] = useState<string | null>(null);
+
+  const handleAnalyzeFullMix = async () => {
+    if (tracks.length === 0) return;
+    setError(null);
+    setProposal(null);
+    setMixProposal(null);
+    onThinkingChange(true);
+    try {
+      const entries = await Promise.all(
+        tracks.map(async (t) => {
+          const analysis = await analyzeTrack(t.id);
+          return {
+            track_id: t.id,
+            name: t.name,
+            kind: t.kind,
+            gain_db: linearToDb(t.gain),
+            reverb_send: t.reverb_send,
+            delay_send: t.delay_send,
+            params: t.params,
+            order: t.order,
+            device_enabled: t.device_enabled,
+            analysis,
+          };
+        }),
+      );
+      const mixAnalysis = entries[0]?.analysis;
+      if (!mixAnalysis) return;
+      const res = await runAiMixFull({
+        provider,
+        base_url: null,
+        api_key: null,
+        model,
+        user_prompt: prompt,
+        tracks: entries,
+        mix_analysis: mixAnalysis,
+      });
+      setMixProposal(res);
+      const initialChecked: Record<number, boolean> = {};
+      res.actions.forEach((_, idx) => {
+        initialChecked[idx] = true;
+      });
+      setCheckedActions(initialChecked);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify(`AI Mix error: ${msg}`);
+    } finally {
+      onThinkingChange(false);
+    }
+  };
+
+  const applySingleMixAction = async (action: MixAction) => {
+    switch (action.op) {
+      case "SetChainParams":
+        await sendCommand({
+          SetTrackParams: [action.track, clampVocalParams(action.value)],
+        });
+        break;
+      case "SetGainDb":
+        await sendCommand({ SetTrackGainDb: [action.track, action.value] });
+        break;
+      case "SetSend":
+        await sendCommand({
+          SetTrackSend: [action.track, action.value.bus, action.value.amount],
+        });
+        break;
+      case "SetOrder":
+        await sendCommand({ SetTrackOrder: [action.track, action.value] });
+        break;
+      case "SetDeviceEnabled":
+        await sendCommand({ SetTrackDeviceEnabled: [action.track, action.value] });
+        break;
+    }
+  };
+
+  const applyCheckedMixActions = async () => {
+    if (!mixProposal) return;
+    const selected = mixProposal.actions.filter((_, idx) => checkedActions[idx]);
+    if (selected.length === 0) {
+      setMixProposal(null);
+      return;
+    }
+    try {
+      await sendCommand("BeginUndoGroup");
+      for (const action of selected) {
+        await applySingleMixAction(action);
+      }
+      await sendCommand("EndUndoGroup");
+      await onSyncProject();
+      onNotify(`Applied ${selected.length} AI mix action(s) (1 undo step)`);
+      setMixProposal(null);
+    } catch (e) {
+      await sendCommand("EndUndoGroup").catch(() => {});
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify(`AI apply error: ${msg}`);
+    }
+  };
+
+  const describeAction = (a: MixAction): string => {
+    switch (a.op) {
+      case "SetChainParams":
+        return "Update FX Chain Params";
+      case "SetGainDb":
+        return `Gain → ${a.value.toFixed(1)} dB`;
+      case "SetSend":
+        return `${a.value.bus} Send → ${Math.round(a.value.amount * 100)}%`;
+      case "SetOrder":
+        return `FX Order → [${a.value.join(",")}]`;
+      case "SetDeviceEnabled":
+        return "Toggle FX Devices";
+    }
+  };
 
   const handleAnalyze = async () => {
     if (!track) return;
@@ -120,15 +244,86 @@ export function AiPanel({
         aria-label="Prompt AI"
       />
 
-      <button
-        className="daw-btn py-1.5"
-        data-active={isThinking}
-        disabled={!track || isThinking}
-        onClick={handleAnalyze}
-      >
-        <Sparkles size={13} />
-        {isThinking ? "Analyzing..." : "Analyze & Mix"}
-      </button>
+      <div className="flex gap-1.5">
+        <button
+          className="daw-btn flex-1 py-1.5"
+          data-active={isThinking}
+          disabled={!track || isThinking}
+          onClick={handleAnalyze}
+        >
+          <Sparkles size={13} />
+          {isThinking ? "Analyzing..." : "Mix Track"}
+        </button>
+        <button
+          className="daw-btn flex-1 py-1.5"
+          data-active={isThinking}
+          disabled={tracks.length === 0 || isThinking}
+          onClick={() => void handleAnalyzeFullMix()}
+          title="Analyze & mix all tracks (single undo step on Accept)"
+        >
+          Mix All
+        </button>
+      </div>
+
+      {mixProposal && (
+        <div className="glass-deep flex flex-1 flex-col gap-2 overflow-y-auto rounded p-2">
+          <p className="m-0 text-[11px] leading-relaxed text-[var(--fg-2)]">
+            {mixProposal.summary}
+          </p>
+          <div className="flex flex-col gap-1.5">
+            {mixProposal.actions.map((action, idx) => {
+              const tName =
+                tracks.find((t) => t.id === action.track)?.name ?? `Track #${action.track}`;
+              return (
+                <label
+                  key={idx}
+                  className="flex cursor-pointer items-start gap-2 rounded border border-[var(--edge)] p-1.5 text-[11px]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(checkedActions[idx])}
+                    onChange={(e) =>
+                      setCheckedActions((prev) => ({
+                        ...prev,
+                        [idx]: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-[var(--fg)]">
+                      {tName}: <span className="text-[var(--acc)]">{describeAction(action)}</span>
+                    </div>
+                    <div className="text-[10px] text-[var(--fg-muted)]">{action.reason}</div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+          {mixProposal.rejected.length > 0 && (
+            <div className="text-[10px] text-[var(--warn)]">
+              Rejected: {mixProposal.rejected.join("; ")}
+            </div>
+          )}
+          <div className="mt-auto flex gap-1.5 pt-1">
+            <button
+              className="daw-btn flex-1"
+              data-active="true"
+              onClick={() => void applyCheckedMixActions()}
+            >
+              <Check size={12} />
+              Accept
+            </button>
+            <button
+              className="daw-btn flex-1"
+              onClick={() => setMixProposal(null)}
+            >
+              <X size={12} />
+              Reject
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="rounded border border-[var(--negative)] p-2 text-[11px] text-[var(--negative)]">

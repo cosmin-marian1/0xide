@@ -3,7 +3,10 @@ pub mod analysis;
 pub mod engine;
 pub mod params;
 
-pub use ai::{AiEngineerRequest, AiEngineerResponse, Provider};
+pub use ai::{
+    AiEngineerRequest, AiEngineerResponse, AiMixRequest, AiMixResponse, MixAction, MixActionOp,
+    Provider, TrackAnalysisEntry,
+};
 pub use analysis::AudioAnalysisReport;
 pub use engine::{
     AuxBus, ClipId, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, WaveformPeaks,
