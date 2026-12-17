@@ -2,6 +2,7 @@ import { Check, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { clampVocalParams, diffVocalParams } from "../lib/ai";
 import {
+  analyzeTrack,
   runAiMix,
   type AiEngineerResponse,
   type Provider,
@@ -41,6 +42,7 @@ export function AiPanel({
     setProposal(null);
     onThinkingChange(true);
     try {
+      const analysis = await analyzeTrack(targetTrackId);
       const res = await runAiMix({
         provider,
         base_url: null,
@@ -48,21 +50,7 @@ export function AiPanel({
         model,
         user_prompt: prompt,
         current_params: track.params,
-        analysis: {
-          sample_rate: 48000,
-          duration_sec: 10,
-          integrated_lufs: -18,
-          true_peak_db: -2,
-          rms_db: -20,
-          crest_factor_db: 14,
-          noise_floor_db: -64,
-          band_sub_db: -38,
-          band_mud_db: -24,
-          band_boxy_db: -26,
-          band_presence_db: -22,
-          band_sibilance_db: -28,
-          band_air_db: -32,
-        },
+        analysis,
       });
       setProposal({
         targetTrackId,

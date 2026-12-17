@@ -251,6 +251,44 @@ export async function fetchAnalysisInput(
   return invoke<[number, number[]]>("analysis_input", { track });
 }
 
+export async function analyzeTrack(
+  track: TrackId,
+): Promise<AudioAnalysisReport> {
+  if (!isTauriRuntime()) {
+    return {
+      sample_rate: 48000,
+      duration_sec: 10,
+      integrated_lufs: -18,
+      true_peak_db: -2,
+      rms_db: -20,
+      crest_factor_db: 14,
+      noise_floor_db: -64,
+      band_sub_db: -38,
+      band_mud_db: -24,
+      band_boxy_db: -26,
+      band_presence_db: -22,
+      band_sibilance_db: -28,
+      band_air_db: -32,
+    };
+  }
+  return invoke<AudioAnalysisReport>("analyze_track", { track });
+}
+
+export async function saveProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("save_project", { path });
+}
+
+export async function loadProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("load_project", { path });
+}
+
+export async function autosaveProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("autosave_project", { path });
+}
+
 export async function runAiMix(
   req: AiEngineerRequest,
 ): Promise<AiEngineerResponse> {

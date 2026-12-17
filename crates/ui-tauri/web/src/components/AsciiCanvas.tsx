@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 import {
-  createAsciiState,
   renderPlanetGrid,
   renderReadout,
   renderSpectrumGrid,
   stepAsciiState,
   type AsciiInput,
+  type AsciiState,
 } from "../engine/ascii";
 import type { MeterSnapshot } from "../lib/ipc";
 
@@ -23,7 +23,7 @@ export function AsciiCanvas({
   isAiThinking,
 }: AsciiCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stateRef = useRef(createAsciiState());
+  const stateRef = useRef<AsciiState>({ phase: 0, smoothEnergy: 0 });
   const dataRef = useRef({ meters, spectrum, bpm, isAiThinking });
   dataRef.current = { meters, spectrum, bpm, isAiThinking };
 
