@@ -82,8 +82,8 @@ diff preview.
 ### Liquid Glass UI
 - Translucent glass panels with gradient sheen, `backdrop-filter`, specular rims and
   soft shadows; solid black Playlist canvas so the edit grid stays crisp.
-- **Six themes** persisted in `localStorage`: **Purple (default), Orange, Dark Red,
-  Emerald, Ocean, Light** — accents, glass tints, glows, selection and controls all
+- **Five dark themes** persisted in `localStorage`: **Purple (default), Orange,
+  Dark Red, Emerald, Ocean** — accents, glass tints, glows, selection and controls all
   follow the theme.
 - Collapsible **Browser** sidebar (`Ctrl+B` or the Browser button), command palette
   (`Ctrl+K`), keyboard shortcuts sheet (`?`), and a full English interface.

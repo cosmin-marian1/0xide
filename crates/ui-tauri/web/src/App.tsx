@@ -106,8 +106,7 @@ export function App() {
       saved === "amber" ||
       saved === "crimson" ||
       saved === "emerald" ||
-      saved === "ocean" ||
-      saved === "light"
+      saved === "ocean"
     ) {
       return saved;
     }
@@ -418,10 +417,10 @@ export function App() {
       { id: "redo", label: "Redo", shortcut: "Ctrl+Shift+Z", run: () => void dispatch("Redo") },
       {
         id: "theme",
-        label: "Cycle Theme (Purple / Orange / Dark Red / Emerald / Ocean / Light)",
+        label: "Cycle Theme (Purple / Orange / Dark Red / Emerald / Ocean)",
         run: () =>
           setTheme((t) => {
-            const order: AppTheme[] = ["lilac", "amber", "crimson", "emerald", "ocean", "light"];
+            const order: AppTheme[] = ["lilac", "amber", "crimson", "emerald", "ocean"];
             return order[(order.indexOf(t) + 1) % order.length];
           }),
       },

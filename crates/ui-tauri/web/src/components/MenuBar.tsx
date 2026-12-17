@@ -1,7 +1,7 @@
 import { Command, Palette, PanelLeft, Sparkles } from "lucide-react";
 import { useState } from "react";
 
-export type AppTheme = "lilac" | "amber" | "crimson" | "emerald" | "ocean" | "light";
+export type AppTheme = "lilac" | "amber" | "crimson" | "emerald" | "ocean";
 
 const THEMES: Array<{ id: AppTheme; label: string; swatch: string }> = [
   { id: "lilac", label: "Purple (Default)", swatch: "#c9a7ff" },
@@ -9,7 +9,6 @@ const THEMES: Array<{ id: AppTheme; label: string; swatch: string }> = [
   { id: "crimson", label: "Dark Red", swatch: "#f43f5e" },
   { id: "emerald", label: "Emerald", swatch: "#34d399" },
   { id: "ocean", label: "Ocean", swatch: "#60a5fa" },
-  { id: "light", label: "Light", swatch: "#f4f1f9" },
 ];
 
 interface MenuBarProps {
