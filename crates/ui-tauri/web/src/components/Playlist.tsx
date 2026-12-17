@@ -213,7 +213,7 @@ export function Playlist({
 
       <div
         ref={viewportRef}
-        className="flex min-h-0 flex-1 overflow-auto"
+        className="flex min-h-0 flex-1 overflow-auto bg-[var(--bg)]"
       >
         {/* Track headers */}
         <div
