@@ -1,4 +1,5 @@
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowDown, ArrowUp, Power } from "lucide-react";
+import { useState } from "react";
 import type { TrackId, TrackSnapshot, VocalChainParams } from "../lib/ipc";
 import { EqSpectrum } from "./EqSpectrum";
 
@@ -9,7 +10,57 @@ interface RackProps {
   onReorderDevices: (trackId: TrackId, order: number[]) => void;
 }
 
-const DEVICE_NAMES = ["HPF", "Gate", "EQ", "De-Ess", "Comp", "Sat", "Limiter"];
+const DEVICE_META = [
+  { id: 0, name: "HPF", subtitle: "High-Pass Filter" },
+  { id: 1, name: "Gate", subtitle: "Noise Gate" },
+  { id: 2, name: "EQ", subtitle: "6-Band Parametric" },
+  { id: 3, name: "De-Ess", subtitle: "Sibilance Control" },
+  { id: 4, name: "Comp", subtitle: "Dynamics Compressor" },
+  { id: 5, name: "Sat", subtitle: "Analog Saturation" },
+  { id: 6, name: "Limiter", subtitle: "True Ceiling Limiter" },
+] as const;
+
+interface ParamSliderProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  defaultValue: number;
+  display: string;
+  onChange: (value: number) => void;
+}
+
+function ParamSlider({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  defaultValue,
+  display,
+  onChange,
+}: ParamSliderProps) {
+  return (
+    <label className="glass-deep flex flex-col gap-1.5 rounded p-2.5 text-xs">
+      <div className="flex items-center justify-between">
+        <span className="text-[var(--fg-2)]">{label}</span>
+        <span className="font-mono-num font-medium text-[var(--fg)]">{display}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onDoubleClick={() => onChange(defaultValue)}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full"
+        title="Dublu-click pentru reset"
+      />
+    </label>
+  );
+}
 
 export function Rack({
   track,
@@ -17,6 +68,8 @@ export function Rack({
   onToggleDevice,
   onReorderDevices,
 }: RackProps) {
+  const [selectedDevice, setSelectedDevice] = useState<number>(2); // Default to EQ
+
   if (!track) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-[var(--fg-2)]">
@@ -33,9 +86,9 @@ export function Rack({
     onUpdateParams(track.id, { ...p, [key]: value });
   };
 
-  const toggleDev = (idx: number) => {
+  const toggleDev = (devId: number) => {
     const next = [...track.device_enabled];
-    next[idx] = !next[idx];
+    next[devId] = !next[devId];
     onToggleDevice(track.id, next);
   };
 
@@ -47,144 +100,319 @@ export function Rack({
     onReorderDevices(track.id, next);
   };
 
+  // Ordered chain: HPF (0), middle 5 from track.order (slot + 1), Limiter (6)
+  const orderedChain: Array<{ devId: number; orderPos: number | null }> = [
+    { devId: 0, orderPos: null },
+    ...track.order.map((slot, pos) => ({ devId: slot + 1, orderPos: pos })),
+    { devId: 6, orderPos: null },
+  ];
+
+  const activeMeta = DEVICE_META[selectedDevice] ?? DEVICE_META[2];
+  const activeEnabled = track.device_enabled[selectedDevice] ?? true;
+
   return (
-    <div className="flex h-full flex-col gap-2 overflow-x-auto p-2.5 text-xs">
-      <div className="flex items-center justify-between">
-        <span className="font-semibold text-[var(--fg)]">
-          Chain FX — {track.name} (#{track.id})
-        </span>
-        <div className="flex items-center gap-1">
-          {DEVICE_NAMES.map((name, idx) => (
-            <button
-              key={name}
-              className="daw-btn px-2 py-0.5 text-[11px]"
-              data-active={track.device_enabled[idx] ?? true}
-              onClick={() => toggleDev(idx)}
-            >
-              {name}
-            </button>
-          ))}
+    <div className="flex h-full min-h-0 gap-2.5 overflow-hidden p-2.5 text-xs">
+      {/* Left: Signal Chain Strip (7 selectable plugins, no horizontal scroll) */}
+      <div className="glass-deep flex w-56 shrink-0 flex-col gap-1 overflow-y-auto rounded p-2">
+        <div className="mb-1 flex items-center justify-between border-b border-[var(--edge)] pb-1.5">
+          <span className="truncate font-semibold text-[var(--fg)]">
+            {track.name} (#{track.id})
+          </span>
+          <button
+            className="daw-btn px-1.5 py-0.5 text-[10px]"
+            data-danger="true"
+            data-active={p.bypass}
+            onClick={() => setParam("bypass", !p.bypass)}
+            title="Bypass întreg lanțul FX (B)"
+          >
+            {p.bypass ? "Bypassed" : "Active"}
+          </button>
         </div>
+
+        {orderedChain.map(({ devId, orderPos }) => {
+          const meta = DEVICE_META[devId];
+          if (!meta) return null;
+          const enabled = track.device_enabled[devId] ?? true;
+          const isSelected = selectedDevice === devId;
+          return (
+            <div
+              key={devId}
+              onClick={() => setSelectedDevice(devId)}
+              className={`flex cursor-pointer items-center justify-between gap-1 rounded border px-2 py-1 transition-colors ${
+                isSelected
+                  ? "border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--fg)]"
+                  : "border-transparent bg-transparent text-[var(--fg-2)] hover:bg-[var(--glass-hover)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border ${
+                    enabled
+                      ? "border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--acc)]"
+                      : "border-[var(--edge)] text-[var(--fg-muted)]"
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDev(devId);
+                  }}
+                  title={enabled ? `Oprește ${meta.name}` : `Pornește ${meta.name}`}
+                  aria-label={`Toggle ${meta.name}`}
+                >
+                  <Power size={10} />
+                </button>
+                <span className={`truncate font-medium ${!enabled ? "opacity-50" : ""}`}>
+                  {meta.name}
+                </span>
+              </div>
+
+              {orderPos !== null && (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--glass-deep)] hover:text-[var(--fg)] disabled:opacity-30"
+                    disabled={orderPos === 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      moveMiddle(orderPos, -1);
+                    }}
+                    title="Mută mai sus în lanț"
+                    aria-label={`Move ${meta.name} up`}
+                  >
+                    <ArrowUp size={10} />
+                  </button>
+                  <button
+                    className="rounded p-0.5 text-[var(--fg-muted)] hover:bg-[var(--glass-deep)] hover:text-[var(--fg)] disabled:opacity-30"
+                    disabled={orderPos === track.order.length - 1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      moveMiddle(orderPos, 1);
+                    }}
+                    title="Mută mai jos în lanț"
+                    aria-label={`Move ${meta.name} down`}
+                  >
+                    <ArrowDown size={10} />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
-      <div className="grid min-w-[780px] flex-1 grid-cols-4 gap-2">
-        {/* Dynamics: HPF + Gate + De-Esser */}
-        <div className="glass-deep flex flex-col gap-1.5 rounded p-2">
-          <div className="font-medium text-[var(--fg)]">HPF / Gate / De-Ess</div>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">HPF</span>
-            <input
-              type="range"
-              min={20}
-              max={250}
-              value={p.hpf_hz}
-              onChange={(e) => setParam("hpf_hz", Number(e.target.value))}
-              className="w-24"
-            />
-            <span className="font-mono-num w-12 text-right">{Math.round(p.hpf_hz)} Hz</span>
-          </label>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">Gate</span>
-            <input
-              type="range"
-              min={-80}
-              max={-10}
-              value={p.gate_thresh_db}
-              onChange={(e) => setParam("gate_thresh_db", Number(e.target.value))}
-              className="w-24"
-            />
-            <span className="font-mono-num w-12 text-right">{p.gate_thresh_db.toFixed(0)} dB</span>
-          </label>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">De-Ess</span>
-            <input
-              type="range"
-              min={-40}
-              max={0}
-              value={p.deess_thresh_db}
-              onChange={(e) => setParam("deess_thresh_db", Number(e.target.value))}
-              className="w-24"
-            />
-            <span className="font-mono-num w-12 text-right">{p.deess_thresh_db.toFixed(0)} dB</span>
-          </label>
+      {/* Right: Full Editor for Selected Plugin */}
+      <div className="glass-deep flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto rounded p-2.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--edge)] pb-1.5">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[var(--fg)]">{activeMeta.name}</span>
+            <span className="text-[11px] text-[var(--fg-muted)]">{activeMeta.subtitle}</span>
+          </div>
+          <button
+            className="daw-btn px-2 py-0.5 text-[11px]"
+            data-active={activeEnabled}
+            onClick={() => toggleDev(selectedDevice)}
+          >
+            {activeEnabled ? "Enabled" : "Bypassed"}
+          </button>
         </div>
 
-        {/* 6-Band Parametric EQ + Live FFT Spectrum */}
-        <div className="glass-deep col-span-2 flex min-h-0 flex-col gap-1.5 rounded p-2">
-          <div className="flex shrink-0 items-center justify-between">
-            <span className="font-medium text-[var(--fg)]">
-              6-Band Parametric EQ
-              <span className="ml-2 text-[10px] font-normal text-[var(--fg-muted)]">
-                Trage pentru frecvență și câștig · Scroll reglează Q
-              </span>
-            </span>
-            <div className="flex items-center gap-1 text-[10px] text-[var(--fg-2)]">
-              <span>Order:</span>
-              {track.order.map((slot, pos) => (
-                <span key={`${slot}-${pos}`} className="inline-flex items-center gap-0.5 rounded border border-[var(--edge)] px-1">
-                  <button onClick={() => moveMiddle(pos, -1)} aria-label="Move left">
-                    <ArrowLeft size={9} />
+        {/* 0: HPF */}
+        {selectedDevice === 0 && (
+          <div className="grid max-w-md grid-cols-1 gap-2">
+            <ParamSlider
+              label="Cutoff Frequency"
+              value={p.hpf_hz}
+              min={20}
+              max={250}
+              step={1}
+              defaultValue={20}
+              display={`${Math.round(p.hpf_hz)} Hz`}
+              onChange={(v) => setParam("hpf_hz", v)}
+            />
+          </div>
+        )}
+
+        {/* 1: Gate */}
+        {selectedDevice === 1 && (
+          <div className="grid max-w-md grid-cols-1 gap-2">
+            <ParamSlider
+              label="Threshold"
+              value={p.gate_thresh_db}
+              min={-80}
+              max={-10}
+              step={0.5}
+              defaultValue={-60}
+              display={`${p.gate_thresh_db.toFixed(1)} dB`}
+              onChange={(v) => setParam("gate_thresh_db", v)}
+            />
+          </div>
+        )}
+
+        {/* 2: 6-Band Parametric EQ + Live FFT Spectrum */}
+        {selectedDevice === 2 && (
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="min-h-[120px] flex-1">
+              <EqSpectrum
+                params={p}
+                eqEnabled={activeEnabled}
+                onChangeParams={(next) => onUpdateParams(track.id, next)}
+              />
+            </div>
+            <div className="grid shrink-0 grid-cols-6 gap-1.5">
+              {p.eq_bands.map((band, i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between rounded border border-[var(--edge)] px-1.5 py-1 text-[10px]"
+                >
+                  <button
+                    className={`font-mono-num font-semibold ${
+                      band.enabled ? "text-[var(--acc)]" : "text-[var(--fg-muted)] line-through"
+                    }`}
+                    onClick={() => {
+                      const eq_bands = p.eq_bands.map((b, idx) =>
+                        idx === i ? { ...b, enabled: !b.enabled } : b,
+                      );
+                      setParam("eq_bands", eq_bands);
+                    }}
+                    title="Activează/dezactivează banda"
+                  >
+                    B{i + 1}
                   </button>
-                  {DEVICE_NAMES[slot + 1] ?? slot}
-                  <button onClick={() => moveMiddle(pos, 1)} aria-label="Move right">
-                    <ArrowRight size={9} />
-                  </button>
-                </span>
+                  <span className="font-mono-num text-[var(--fg-2)]">
+                    {band.freq_hz >= 1000
+                      ? `${(band.freq_hz / 1000).toFixed(1)}k`
+                      : `${Math.round(band.freq_hz)}`}
+                  </span>
+                  <span className="font-mono-num text-[var(--fg)]">
+                    {band.gain_db > 0 ? `+${band.gain_db.toFixed(1)}` : band.gain_db.toFixed(1)}
+                  </span>
+                </div>
               ))}
             </div>
           </div>
-          <div className="min-h-0 flex-1">
-            <EqSpectrum
-              key={track.id}
-              params={p}
-              eqEnabled={track.device_enabled[2] ?? true}
-              onChangeParams={(next) => onUpdateParams(track.id, next)}
+        )}
+
+        {/* 3: De-Esser */}
+        {selectedDevice === 3 && (
+          <div className="grid max-w-2xl grid-cols-2 gap-2">
+            <ParamSlider
+              label="Center Frequency"
+              value={p.deess_freq_hz}
+              min={4000}
+              max={10000}
+              step={50}
+              defaultValue={6500}
+              display={`${(p.deess_freq_hz / 1000).toFixed(2)} kHz`}
+              onChange={(v) => setParam("deess_freq_hz", v)}
+            />
+            <ParamSlider
+              label="Threshold"
+              value={p.deess_thresh_db}
+              min={-40}
+              max={0}
+              step={0.5}
+              defaultValue={0}
+              display={`${p.deess_thresh_db.toFixed(1)} dB`}
+              onChange={(v) => setParam("deess_thresh_db", v)}
             />
           </div>
-        </div>
+        )}
 
-        {/* Comp / Sat / Limiter */}
-        <div className="glass-deep flex flex-col gap-1.5 rounded p-2">
-          <div className="font-medium text-[var(--fg)]">Comp / Sat / Limiter</div>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">Comp</span>
-            <input
-              type="range"
+        {/* 4: Compressor (all 5 DSP controls) */}
+        {selectedDevice === 4 && (
+          <div className="grid grid-cols-3 gap-2">
+            <ParamSlider
+              label="Threshold"
+              value={p.comp_thresh_db}
               min={-48}
               max={0}
-              value={p.comp_thresh_db}
-              onChange={(e) => setParam("comp_thresh_db", Number(e.target.value))}
-              className="w-24"
+              step={0.5}
+              defaultValue={-18}
+              display={`${p.comp_thresh_db.toFixed(1)} dB`}
+              onChange={(v) => setParam("comp_thresh_db", v)}
             />
-            <span className="font-mono-num w-12 text-right">{p.comp_thresh_db.toFixed(0)} dB</span>
-          </label>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">Sat</span>
-            <input
-              type="range"
+            <ParamSlider
+              label="Ratio"
+              value={p.comp_ratio}
+              min={1}
+              max={12}
+              step={0.1}
+              defaultValue={2}
+              display={`${p.comp_ratio.toFixed(1)}:1`}
+              onChange={(v) => setParam("comp_ratio", v)}
+            />
+            <ParamSlider
+              label="Makeup Gain"
+              value={p.comp_makeup_db}
+              min={-6}
+              max={18}
+              step={0.5}
+              defaultValue={0}
+              display={`${p.comp_makeup_db > 0 ? "+" : ""}${p.comp_makeup_db.toFixed(1)} dB`}
+              onChange={(v) => setParam("comp_makeup_db", v)}
+            />
+            <ParamSlider
+              label="Attack"
+              value={p.comp_attack_ms}
+              min={1}
+              max={100}
+              step={1}
+              defaultValue={10}
+              display={`${Math.round(p.comp_attack_ms)} ms`}
+              onChange={(v) => setParam("comp_attack_ms", v)}
+            />
+            <ParamSlider
+              label="Release"
+              value={p.comp_release_ms}
+              min={20}
+              max={500}
+              step={5}
+              defaultValue={100}
+              display={`${Math.round(p.comp_release_ms)} ms`}
+              onChange={(v) => setParam("comp_release_ms", v)}
+            />
+          </div>
+        )}
+
+        {/* 5: Saturation */}
+        {selectedDevice === 5 && (
+          <div className="grid max-w-2xl grid-cols-2 gap-2">
+            <ParamSlider
+              label="Drive"
+              value={p.sat_drive}
               min={0}
               max={1}
-              step={0.02}
-              value={p.sat_drive}
-              onChange={(e) => setParam("sat_drive", Number(e.target.value))}
-              className="w-24"
+              step={0.01}
+              defaultValue={0}
+              display={`${Math.round(p.sat_drive * 100)}%`}
+              onChange={(v) => setParam("sat_drive", v)}
             />
-            <span className="font-mono-num w-12 text-right">{Math.round(p.sat_drive * 100)}%</span>
-          </label>
-          <label className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--fg-2)]">Ceiling</span>
-            <input
-              type="range"
+            <ParamSlider
+              label="Wet / Dry Mix"
+              value={p.sat_mix}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0}
+              display={`${Math.round(p.sat_mix * 100)}%`}
+              onChange={(v) => setParam("sat_mix", v)}
+            />
+          </div>
+        )}
+
+        {/* 6: Limiter */}
+        {selectedDevice === 6 && (
+          <div className="grid max-w-md grid-cols-1 gap-2">
+            <ParamSlider
+              label="Ceiling"
+              value={p.limiter_ceiling_db}
               min={-6}
               max={-0.1}
               step={0.1}
-              value={p.limiter_ceiling_db}
-              onChange={(e) => setParam("limiter_ceiling_db", Number(e.target.value))}
-              className="w-24"
+              defaultValue={-1}
+              display={`${p.limiter_ceiling_db.toFixed(1)} dB`}
+              onChange={(v) => setParam("limiter_ceiling_db", v)}
             />
-            <span className="font-mono-num w-12 text-right">{p.limiter_ceiling_db.toFixed(1)} dB</span>
-          </label>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
