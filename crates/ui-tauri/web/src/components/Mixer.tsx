@@ -1,6 +1,8 @@
+import { useRef } from "react";
 import { useMeters } from "../hooks/useTelemetry";
 import {
   linearToDb,
+  sendCommand,
   type AuxBus,
   type TrackId,
   type TrackSnapshot,
@@ -26,6 +28,17 @@ export function Mixer({
   onSend,
 }: MixerProps) {
   const meters = useMeters();
+  const groupOpenRef = useRef(false);
+  const beginDrag = () => {
+    if (groupOpenRef.current) return;
+    groupOpenRef.current = true;
+    void sendCommand("BeginUndoGroup").catch(() => {});
+  };
+  const endDrag = () => {
+    if (!groupOpenRef.current) return;
+    groupOpenRef.current = false;
+    void sendCommand("EndUndoGroup").catch(() => {});
+  };
   return (
     <div className="flex h-full gap-2 overflow-x-auto p-2.5 text-xs">
       {tracks.map((track) => {
@@ -86,6 +99,14 @@ export function Mixer({
                 max={12}
                 step={0.5}
                 value={gainDb}
+                onPointerDown={beginDrag}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onBlur={endDrag}
+                onKeyDown={(e) => {
+                  if (e.key.startsWith("Arrow")) beginDrag();
+                }}
+                onKeyUp={endDrag}
                 onDoubleClick={() => onGainDb(track.id, 0)}
                 onChange={(e) => onGainDb(track.id, Number(e.target.value))}
                 aria-label={`${track.name} gain`}
@@ -101,6 +122,15 @@ export function Mixer({
                   max={1}
                   step={0.02}
                   value={track.reverb_send}
+                  onPointerDown={beginDrag}
+                  onPointerUp={endDrag}
+                  onPointerCancel={endDrag}
+                  onBlur={endDrag}
+                  onKeyDown={(e) => {
+                    if (e.key.startsWith("Arrow")) beginDrag();
+                  }}
+                  onKeyUp={endDrag}
+                  onDoubleClick={() => onSend(track.id, "Reverb", 0)}
                   onChange={(e) => onSend(track.id, "Reverb", Number(e.target.value))}
                 />
               </label>
@@ -112,6 +142,15 @@ export function Mixer({
                   max={1}
                   step={0.02}
                   value={track.delay_send}
+                  onPointerDown={beginDrag}
+                  onPointerUp={endDrag}
+                  onPointerCancel={endDrag}
+                  onBlur={endDrag}
+                  onKeyDown={(e) => {
+                    if (e.key.startsWith("Arrow")) beginDrag();
+                  }}
+                  onKeyUp={endDrag}
+                  onDoubleClick={() => onSend(track.id, "Delay", 0)}
                   onChange={(e) => onSend(track.id, "Delay", Number(e.target.value))}
                 />
               </label>

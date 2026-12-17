@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTelemetry } from "../hooks/useTelemetry";
-import { fetchEqResponse, type EqResponseCurve, type EqBand, type VocalChainParams } from "../lib/ipc";
+import { fetchEqResponse, sendCommand, type EqResponseCurve, type EqBand, type VocalChainParams } from "../lib/ipc";
 
 interface EqSpectrumProps {
   params: VocalChainParams;
@@ -74,6 +74,7 @@ export function EqSpectrum({
     drag.current = null;
     setDraft(null);
     if (next && commit) onChangeParams(next);
+    void sendCommand("EndUndoGroup").catch(() => {});
   };
 
   const spectrumLine = spectrum.map((level, index) => {
@@ -174,6 +175,7 @@ export function EqSpectrum({
                 event.currentTarget.focus();
                 event.currentTarget.setPointerCapture(event.pointerId);
                 drag.current = { index, pointer: event.pointerId };
+                void sendCommand("BeginUndoGroup").catch(() => {});
               }}
               onDoubleClick={() => onChangeParams(updateBand(index, { gain_db: 0 }))}
               onKeyDown={(event) => {

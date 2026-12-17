@@ -32,6 +32,8 @@ pub enum EngineCommand {
     SetTempo(f32),
     Undo,
     Redo,
+    BeginUndoGroup,
+    EndUndoGroup,
     StartRecord,
     StartTrackRecord(TrackId),
     SetInputMonitoring(bool),

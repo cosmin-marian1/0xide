@@ -129,6 +129,8 @@ export type EngineCommand =
   | "Stop"
   | "Undo"
   | "Redo"
+  | "BeginUndoGroup"
+  | "EndUndoGroup"
   | "StartRecord"
   | "StopRecord"
   | { Seek: number }

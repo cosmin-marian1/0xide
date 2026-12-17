@@ -1,4 +1,5 @@
-import type { TrackSnapshot, VocalChainParams } from "../lib/ipc";
+import { useRef } from "react";
+import { sendCommand, type TrackSnapshot, type VocalChainParams } from "../lib/ipc";
 import { BASE_PARAMS, formatHz } from "../lib/plugins";
 import { EqSpectrum } from "./EqSpectrum";
 
@@ -32,6 +33,17 @@ function ParamSlider({
   display,
   onChange,
 }: ParamSliderProps) {
+  const groupOpenRef = useRef(false);
+  const beginDrag = () => {
+    if (groupOpenRef.current) return;
+    groupOpenRef.current = true;
+    void sendCommand("BeginUndoGroup").catch(() => {});
+  };
+  const endDrag = () => {
+    if (!groupOpenRef.current) return;
+    groupOpenRef.current = false;
+    void sendCommand("EndUndoGroup").catch(() => {});
+  };
   return (
     <label className="glass-deep flex flex-col gap-1 rounded p-2 text-[11px]">
       <div className="flex items-center justify-between">
@@ -44,10 +56,18 @@ function ParamSlider({
         max={max}
         step={step}
         value={value}
+        onPointerDown={beginDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onBlur={endDrag}
+        onKeyDown={(e) => {
+          if (e.key.startsWith("Arrow")) beginDrag();
+        }}
+        onKeyUp={endDrag}
         onDoubleClick={() => onChange(defaultValue)}
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-full"
-        title="Dublu-click pentru reset"
+        title="Double-click to reset"
       />
     </label>
   );

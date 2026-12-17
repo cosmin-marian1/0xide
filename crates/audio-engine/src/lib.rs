@@ -30,6 +30,8 @@ pub struct Engine {
     project: Project,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    undo_group_open: bool,
+    undo_group_snapshot: Option<Project>,
     clips_before_capture: Vec<Clip>,
     recording_truncated: bool,
     capture_pending: Option<usize>,
@@ -222,6 +224,8 @@ impl Engine {
             },
             undo: Vec::new(),
             redo: Vec::new(),
+            undo_group_open: false,
+            undo_group_snapshot: None,
             clips_before_capture: Vec::new(),
             recording_truncated: false,
             capture_pending: None,
@@ -238,11 +242,37 @@ impl Engine {
         Ok(())
     }
 
+    fn flush_undo_group(&mut self) {
+        self.undo_group_open = false;
+        if let Some(initial) = self.undo_group_snapshot.take() {
+            if initial != self.history_snapshot() {
+                self.remember(initial);
+            }
+        }
+    }
+
     pub fn send_command(&mut self, command: EngineCommand) -> Result<()> {
         self.drain_recording();
         match command {
-            EngineCommand::Undo => return self.restore_history(false),
-            EngineCommand::Redo => return self.restore_history(true),
+            EngineCommand::BeginUndoGroup => {
+                if !self.undo_group_open {
+                    self.undo_group_open = true;
+                    self.undo_group_snapshot = None;
+                }
+                return Ok(());
+            }
+            EngineCommand::EndUndoGroup => {
+                self.flush_undo_group();
+                return Ok(());
+            }
+            EngineCommand::Undo => {
+                self.flush_undo_group();
+                return self.restore_history(false);
+            }
+            EngineCommand::Redo => {
+                self.flush_undo_group();
+                return self.restore_history(true);
+            }
             EngineCommand::Play
             | EngineCommand::Stop
             | EngineCommand::Seek(_)
@@ -256,7 +286,13 @@ impl Engine {
         let previous = self.history_snapshot();
         self.apply_command(command)?;
         if previous != self.history_snapshot() {
-            self.remember(previous);
+            if self.undo_group_open {
+                if self.undo_group_snapshot.is_none() {
+                    self.undo_group_snapshot = Some(previous);
+                }
+            } else {
+                self.remember(previous);
+            }
         }
         Ok(())
     }
@@ -318,7 +354,10 @@ impl Engine {
 
     fn apply_command(&mut self, command: EngineCommand) -> Result<()> {
         match command {
-            EngineCommand::Undo | EngineCommand::Redo => unreachable!(),
+            EngineCommand::Undo
+            | EngineCommand::Redo
+            | EngineCommand::BeginUndoGroup
+            | EngineCommand::EndUndoGroup => unreachable!(),
             EngineCommand::AddTrack { id, name, kind } => self.add_track(id, name, kind),
             EngineCommand::SetTrackKind(id, kind) => {
                 let slot = self.slot(id)?;
@@ -1392,5 +1431,38 @@ mod tests {
         })();
         std::fs::remove_dir_all(&directory)?;
         result
+    }
+
+    #[test]
+    fn undo_group_coalesces_200_slider_updates_into_single_step_preserving_prior_history() -> Result<()> {
+        let mut engine = Engine::new();
+        let initial_bpm = engine.project_snapshot().bpm;
+        let initial_gain = engine.project_snapshot().tracks[0].gain;
+
+        // Prior history entry that must survive a 200-update drag
+        engine.send_command(EngineCommand::SetTempo(135.0))?;
+        assert!((engine.project_snapshot().bpm - 135.0).abs() < 1e-4);
+
+        // Simulate a 200-update slider drag ending at -6.0 dB
+        engine.send_command(EngineCommand::BeginUndoGroup)?;
+        for i in 1..=200 {
+            let db = -26.0 + (i as f32) * 0.1;
+            engine.send_command(EngineCommand::SetTrackGainDb(TrackId(0), db))?;
+        }
+        engine.send_command(EngineCommand::EndUndoGroup)?;
+
+        // Live gain reflects the final dragged value
+        let after_drag_gain = engine.project_snapshot().tracks[0].gain;
+        assert!((after_drag_gain - initial_gain).abs() > 1e-3);
+
+        // Single Undo reverts the entire 200-update drag
+        engine.send_command(EngineCommand::Undo)?;
+        assert!((engine.project_snapshot().tracks[0].gain - initial_gain).abs() < 1e-6);
+        assert!((engine.project_snapshot().bpm - 135.0).abs() < 1e-4);
+
+        // Prior history entry is still intact
+        engine.send_command(EngineCommand::Undo)?;
+        assert!((engine.project_snapshot().bpm - initial_bpm).abs() < 1e-4);
+        Ok(())
     }
 }
