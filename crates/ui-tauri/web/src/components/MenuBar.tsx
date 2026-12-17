@@ -1,4 +1,5 @@
 import { Command, Moon, Sun } from "lucide-react";
+import { useState } from "react";
 
 interface MenuBarProps {
   theme: "dark" | "light";
@@ -17,8 +18,15 @@ export function MenuBar({
   onOpenShortcuts,
   onAction,
 }: MenuBarProps) {
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+
+  const runFileAction = (action: string) => {
+    setFileMenuOpen(false);
+    onAction(action);
+  };
+
   return (
-    <header className="glass-panel flex h-9 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 text-xs">
+    <header className="glass-panel relative z-30 flex h-9 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 text-xs">
       <div className="flex items-center gap-3">
         <span className="flex items-center gap-1.5 font-semibold tracking-tight text-[var(--fg)]">
           0xide
@@ -31,9 +39,40 @@ export function MenuBar({
           )}
         </span>
         <nav className="flex items-center gap-1" aria-label="Meniu principal">
-          <button className="daw-btn border-transparent bg-transparent" onClick={() => onAction("export")}>
-            File
-          </button>
+          <div className="relative">
+            <button
+              className="daw-btn border-transparent bg-transparent"
+              data-active={fileMenuOpen}
+              onClick={() => setFileMenuOpen((v) => !v)}
+            >
+              File
+            </button>
+            {fileMenuOpen && (
+              <div
+                className="glass-panel absolute top-full left-0 mt-1 flex w-44 flex-col gap-0.5 rounded-md p-1 shadow-lg"
+                onMouseLeave={() => setFileMenuOpen(false)}
+              >
+                <button
+                  className="rounded px-2.5 py-1.5 text-left text-[var(--fg)] hover:bg-[var(--acc-soft)]"
+                  onClick={() => runFileAction("open-project")}
+                >
+                  Open Project (.0x)...
+                </button>
+                <button
+                  className="rounded px-2.5 py-1.5 text-left text-[var(--fg)] hover:bg-[var(--acc-soft)]"
+                  onClick={() => runFileAction("save-project")}
+                >
+                  Save Project (.0x)...
+                </button>
+                <button
+                  className="rounded px-2.5 py-1.5 text-left text-[var(--fg)] hover:bg-[var(--acc-soft)]"
+                  onClick={() => runFileAction("export-wav")}
+                >
+                  Export WAV...
+                </button>
+              </div>
+            )}
+          </div>
           <button className="daw-btn border-transparent bg-transparent" onClick={() => onAction("undo")}>
             Edit
           </button>

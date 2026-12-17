@@ -19,6 +19,7 @@ interface PlaylistProps {
   onLoadClip: (trackId: TrackId, path: string) => void;
   onMoveClip: (clipId: ClipId, targetTrackId: TrackId, startSec: number) => void;
   onSplitClip: (trackId: TrackId, clipId: ClipId, atSec: number) => void;
+  onTrimClip: (trackId: TrackId, startSec: number, endSec: number) => void;
   onClearClip: (trackId: TrackId) => void;
 }
 
@@ -91,6 +92,7 @@ export function Playlist({
   onLoadClip,
   onMoveClip,
   onSplitClip,
+  onTrimClip,
   onClearClip,
 }: PlaylistProps) {
   const [pxPerSec, setPxPerSec] = useState(56);
@@ -268,6 +270,8 @@ export function Playlist({
             >
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
+                const canTrim = track.clips.length === 1;
+                const endSec = clip.start_sec + clip.dur_sec;
                 return (
                   <div
                     key={clip.id}
@@ -281,24 +285,51 @@ export function Playlist({
                     }}
                   >
                     <WaveformSvg peaks={peaks} color="var(--acc)" />
+                    {canTrim && (
+                      <button
+                        className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px]"
+                        title="Trim început (+0.25s)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextStart = Math.min(endSec - 0.1, clip.start_sec + 0.25);
+                          if (nextStart < endSec) onTrimClip(track.id, nextStart, endSec);
+                        }}
+                      >
+                        [
+                      </button>
+                    )}
                     <span className="relative z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
-                    <button
-                      className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px]"
-                      title="Split la playhead"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const splitAt =
-                          playheadSec > clip.start_sec &&
-                          playheadSec < clip.start_sec + clip.dur_sec
-                            ? playheadSec
-                            : clip.start_sec + clip.dur_sec / 2;
-                        onSplitClip(track.id, clip.id, splitAt);
-                      }}
-                    >
-                      <Scissors size={10} />
-                    </button>
+                    <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+                      <button
+                        className="daw-btn px-1 py-0.5 text-[10px]"
+                        title="Split la playhead"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const splitAt =
+                            playheadSec > clip.start_sec && playheadSec < endSec
+                              ? playheadSec
+                              : clip.start_sec + clip.dur_sec / 2;
+                          onSplitClip(track.id, clip.id, splitAt);
+                        }}
+                      >
+                        <Scissors size={10} />
+                      </button>
+                      {canTrim && (
+                        <button
+                          className="daw-btn px-1 py-0.5 text-[10px]"
+                          title="Trim final (-0.25s)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextEnd = Math.max(clip.start_sec + 0.1, endSec - 0.25);
+                            if (nextEnd > clip.start_sec) onTrimClip(track.id, clip.start_sec, nextEnd);
+                          }}
+                        >
+                          ]
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
