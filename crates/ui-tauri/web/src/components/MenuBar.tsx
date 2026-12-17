@@ -138,7 +138,7 @@ export function MenuBar({
           onClick={onToggleAi}
         >
           <Sparkles size={13} />
-          AI Engineer
+          AI Chat
         </button>
         <button
           className="daw-btn"

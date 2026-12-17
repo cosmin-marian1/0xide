@@ -425,6 +425,21 @@ impl Engine {
             EngineCommand::SetTrackEnabled(id, enabled) => {
                 self.change_settings(id, |settings| settings.enabled = enabled)
             }
+            EngineCommand::SetTrackName(id, name) => {
+                let slot = self.slot(id)?;
+                if self.capture_pending == Some(slot) {
+                    return Err("Stop recording before renaming the track".into());
+                }
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("Track name cannot be empty".into());
+                }
+                if name.chars().count() > 64 {
+                    return Err("Track name must be at most 64 characters".into());
+                }
+                self.project.tracks[slot].as_mut().unwrap().name = name.to_owned();
+                Ok(())
+            }
             EngineCommand::SetTrackGainDb(id, db) => {
                 let gain = gain_from_db(db)?;
                 self.change_settings(id, |settings| settings.gain = gain)

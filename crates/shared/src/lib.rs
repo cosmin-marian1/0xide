@@ -4,8 +4,10 @@ pub mod engine;
 pub mod params;
 
 pub use ai::{
-    AiEngineerRequest, AiEngineerResponse, AiMixRequest, AiMixResponse, MixAction, MixActionOp,
-    Provider, TrackAnalysisEntry,
+    AiChatMessage, AiChatRequest, AiChatResponse, AiEngineerRequest, AiEngineerResponse,
+    AiMixRequest, AiMixResponse, ChainParamsPatch, ChatAction, ChatRole, EqBandPatch, MixAction,
+    MixActionOp, ProjectClipContext, ProjectContext, ProjectTrackContext, Provider,
+    TrackAnalysisEntry,
 };
 pub use analysis::AudioAnalysisReport;
 pub use engine::{
@@ -60,6 +62,7 @@ mod tests {
         round_trip(EngineCommand::SetTrackKind(track, TrackKind::Audio));
         round_trip(EngineCommand::SetTrackGainDb(track, -3.0));
         round_trip(EngineCommand::SetTrackSend(track, AuxBus::Reverb, 0.3));
+        round_trip(EngineCommand::SetTrackName(track, "Lead".into()));
         round_trip(EngineCommand::SetTrackSend(track, AuxBus::Delay, 0.5));
         round_trip(EngineCommand::SetTrackMute(track, true));
         round_trip(EngineCommand::SetTrackSolo(track, true));

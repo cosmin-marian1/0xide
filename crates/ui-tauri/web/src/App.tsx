@@ -115,7 +115,9 @@ export function App() {
   });
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(() => {
+    return window.localStorage.getItem("0xide-ai-open") !== "closed";
+  });
   const [browserOpen, setBrowserOpen] = useState(true);
   const [saturnOpen, setSaturnOpen] = useState(() => {
     const saved = window.localStorage.getItem("0xide-saturn");
@@ -137,6 +139,10 @@ export function App() {
     document.documentElement.dataset.theme = theme === "lilac" ? "" : theme;
     window.localStorage.setItem("0xide-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    window.localStorage.setItem("0xide-ai-open", aiOpen ? "open" : "closed");
+  }, [aiOpen]);
 
   const syncProject = useCallback(async (refreshPeaks = true) => {
     const snapshotId = ++snapshotRequest.current;
@@ -209,6 +215,31 @@ export function App() {
         setStatusMsg(e instanceof Error ? e.message : String(e));
         if (markDirty) void syncProject(false).catch(() => {});
         return false;
+      }
+    },
+    [syncProject],
+  );
+
+  const runAiCommands = useCallback(
+    async (commands: EngineCommand[]) => {
+      if (commands.length === 0) return;
+      await sendCommand("BeginUndoGroup");
+      let failure: unknown = null;
+      try {
+        for (const command of commands) await sendCommand(command);
+      } catch (e) {
+        failure = e;
+      }
+      try {
+        await sendCommand("EndUndoGroup");
+      } catch (e) {
+        failure ??= e;
+      }
+      setDirty(true);
+      await syncProject(true);
+      broadcastProjectChanged("main");
+      if (failure) {
+        throw failure instanceof Error ? failure : new Error(String(failure));
       }
     },
     [syncProject],
@@ -452,8 +483,13 @@ export function App() {
         label: saturnOpen ? "Hide Saturn Visualizer" : "Show Saturn Visualizer",
         run: () => setSaturnOpen((v) => !v),
       },
+      {
+        id: "toggle-ai",
+        label: aiOpen ? "Hide AI Chat" : "Show AI Chat",
+        run: () => setAiOpen((v) => !v),
+      },
     ],
-    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme, browserOpen, saturnOpen],
+    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme, browserOpen, saturnOpen, aiOpen],
   );
 
   useEffect(() => {
@@ -679,12 +715,10 @@ export function App() {
 
         <div id="ai-workspace" className={aiOpen ? "flex shrink-0" : "hidden"}>
           <AiPanel
-            track={selectedTrack}
-            tracks={project.tracks}
+            project={project}
             isThinking={isAiThinking}
             onThinkingChange={setIsAiThinking}
-            onApplyParams={handleUpdateParams}
-            onSyncProject={syncProject}
+            onRunCommands={runAiCommands}
             onNotify={setStatusMsg}
           />
         </div>

@@ -75,3 +75,191 @@ pub enum Provider {
     Ollama,
     OpenAiCompatible,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectClipContext {
+    pub id: crate::ClipId,
+    pub name: String,
+    pub start_sec: f32,
+    pub dur_sec: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectTrackContext {
+    pub id: TrackId,
+    pub name: String,
+    pub kind: TrackKind,
+    pub enabled: bool,
+    pub mute: bool,
+    pub solo: bool,
+    pub gain_db: f32,
+    pub reverb_send: f32,
+    pub delay_send: f32,
+    pub params: VocalChainParams,
+    pub order: [u8; 5],
+    pub device_enabled: [bool; 7],
+    pub clips: Vec<ProjectClipContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<AudioAnalysisReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectContext {
+    pub bpm: f32,
+    pub tracks: Vec<ProjectTrackContext>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqBandPatch {
+    pub freq_hz: Option<f32>,
+    pub gain_db: Option<f32>,
+    pub q: Option<f32>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChainParamsPatch {
+    pub bypass: Option<bool>,
+    pub hpf_hz: Option<f32>,
+    pub gate_thresh_db: Option<f32>,
+    pub eq_bands: Option<Vec<EqBandPatch>>,
+    pub deess_freq_hz: Option<f32>,
+    pub deess_thresh_db: Option<f32>,
+    pub comp_thresh_db: Option<f32>,
+    pub comp_ratio: Option<f32>,
+    pub comp_attack_ms: Option<f32>,
+    pub comp_release_ms: Option<f32>,
+    pub comp_makeup_db: Option<f32>,
+    pub sat_drive: Option<f32>,
+    pub sat_mix: Option<f32>,
+    pub limiter_ceiling_db: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatAction {
+    SetBpm {
+        bpm: f32,
+    },
+    AddTrack {
+        name: String,
+        kind: TrackKind,
+    },
+    RemoveTrack {
+        track: TrackId,
+    },
+    SetTrackName {
+        track: TrackId,
+        name: String,
+    },
+    SetTrackKind {
+        track: TrackId,
+        kind: TrackKind,
+    },
+    SetTrackEnabled {
+        track: TrackId,
+        enabled: bool,
+    },
+    SetTrackMute {
+        track: TrackId,
+        mute: bool,
+    },
+    SetTrackSolo {
+        track: TrackId,
+        solo: bool,
+    },
+    SetTrackGainDb {
+        track: TrackId,
+        gain_db: f32,
+    },
+    SetTrackSend {
+        track: TrackId,
+        bus: AuxBus,
+        amount: f32,
+    },
+    SetChainParams {
+        track: TrackId,
+        params: ChainParamsPatch,
+    },
+    SetEqBand {
+        track: TrackId,
+        band: usize,
+        #[serde(default)]
+        freq_hz: Option<f32>,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        q: Option<f32>,
+        #[serde(default)]
+        enabled: Option<bool>,
+    },
+    SetOrder {
+        track: TrackId,
+        order: Vec<u8>,
+    },
+    SetDeviceEnabled {
+        track: TrackId,
+        device_enabled: Vec<bool>,
+    },
+    LoadClip {
+        track: TrackId,
+        path: String,
+    },
+    ClearClip {
+        track: TrackId,
+    },
+    SplitClip {
+        track: TrackId,
+        clip: crate::ClipId,
+        at_sec: f32,
+    },
+    MoveClip {
+        clip: crate::ClipId,
+        target_track: TrackId,
+        start_sec: f32,
+    },
+    TrimClip {
+        track: TrackId,
+        start_sec: f32,
+        end_sec: f32,
+    },
+    DeleteClipRange {
+        track: TrackId,
+        start_sec: f32,
+        end_sec: f32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiChatRequest {
+    pub provider: Provider,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub messages: Vec<AiChatMessage>,
+    pub project: ProjectContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiChatResponse {
+    pub reply: String,
+    #[serde(default)]
+    pub actions: Vec<ChatAction>,
+    #[serde(default)]
+    pub rejected: Vec<String>,
+}

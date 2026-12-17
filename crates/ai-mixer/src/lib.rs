@@ -1,12 +1,15 @@
 use std::env;
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use shared::{
-    AiEngineerRequest, AiEngineerResponse, AiMixRequest, AiMixResponse, AudioAnalysisReport,
-    AuxBus, MixAction, MixActionOp, Provider, TrackId, TrackKind, VocalChainParams,
+    AiChatRequest, AiChatResponse, AiEngineerRequest, AiEngineerResponse, AiMixRequest,
+    AiMixResponse, AudioAnalysisReport, AuxBus, ChainParamsPatch, ChatAction, ChatRole, ClipId,
+    EqBandPatch, MixAction, MixActionOp, ProjectContext, Provider, TrackId, TrackKind,
+    VocalChainParams, MAX_TRACKS,
 };
 
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/v1";
@@ -42,6 +45,59 @@ Given an AudioAnalysisReport, the current VocalChainParams, and a user mixing go
   "explanation": "Short summary of adjustments made."
 }
 Do not include any text outside the JSON object. Keep all values musical and safe."#;
+
+const MIX_SYSTEM_PROMPT: &str = r#"You are an expert mixing and mastering engineer for the 0xide DAW.
+Given a JSON payload with user_prompt, tracks (each track's analysis and current values) and mix_analysis, return ONLY a valid JSON object matching this exact schema:
+{
+  "actions": [
+    {"track": 0, "op": "SetChainParams", "value": { ...full VocalChainParams object... }, "reason": "why"},
+    {"track": 0, "op": "SetGainDb", "value": -2.0, "reason": "why"},
+    {"track": 1, "op": "SetSend", "value": {"bus": "Reverb", "amount": 0.15}, "reason": "why"},
+    {"track": 1, "op": "SetOrder", "value": [0, 1, 2, 3, 4], "reason": "why"},
+    {"track": 1, "op": "SetDeviceEnabled", "value": [true, true, true, true, true, true, true], "reason": "why"}
+  ],
+  "summary": "Short summary of the full-mix changes."
+}
+Rules: only use track ids present in tracks; SetChainParams requires every VocalChainParams field; devices 0..6 are HPF, Gate, EQ, De-Ess, Comp, Sat, Limiter; chain order 0..4 are HPF, Gate, EQ, De-Ess, Comp (must be a permutation); keep values musical and within safe ranges. Return JSON only, no text outside the JSON object."#;
+
+const CHAT_SYSTEM_PROMPT: &str = r#"You are 0xide AI, the conversational mixing, mastering and DAW assistant embedded in the 0xide DAW.
+You can talk with the user and edit the entire project. The current project state is supplied as authoritative JSON in a separate system message. Every assistant turn must return ONLY one valid JSON object with this exact shape:
+{
+  "reply": "concise natural-language reply to the user (plain text or light Markdown)",
+  "actions": [ ...zero or more action objects... ]
+}
+Do not wrap the JSON in code fences and do not add text outside the JSON.
+
+Available actions (exact "op" names and field names; numbers are finite JSON numbers):
+- {"op":"set_bpm","bpm":120}
+- {"op":"add_track","name":"Keys","kind":"Vocal"}                     // kind: "Audio" or "Vocal"
+- {"op":"remove_track","track":2}                                      // the first two tracks (Beat and Vocal) cannot be removed
+- {"op":"set_track_name","track":0,"name":"Beat"}
+- {"op":"set_track_kind","track":0,"kind":"Audio"}
+- {"op":"set_track_enabled","track":1,"enabled":true}
+- {"op":"set_track_mute","track":1,"mute":false}
+- {"op":"set_track_solo","track":1,"solo":true}
+- {"op":"set_track_gain_db","track":0,"gain_db":-1.5}                  // dB, clamped -60..12
+- {"op":"set_track_send","track":1,"bus":"Reverb","amount":0.2}       // bus: "Reverb" or "Delay", amount 0..1
+- {"op":"set_chain_params","track":0,"params":{...}}                  // patch: include only fields to change
+   chain fields: bypass, hpf_hz (20..250), gate_thresh_db (-80..-10), eq_bands (optional array of exactly 6 band patch objects), deess_freq_hz (4000..10000), deess_thresh_db (-40..0), comp_thresh_db (-48..0), comp_ratio (1..12), comp_attack_ms (1..100), comp_release_ms (20..500), comp_makeup_db (-6..18), sat_drive (0..1), sat_mix (0..1), limiter_ceiling_db (-6..-0.1)
+- {"op":"set_eq_band","track":0,"band":0,"gain_db":1.5}                // band index 0..5; include any of freq_hz (20..20000), gain_db (-18..18), q (0.3..12), enabled
+- {"op":"set_order","track":0,"order":[0,1,2,3,4]}                     // permutation of 0..4: 0=HPF, 1=Gate, 2=EQ, 3=De-Ess, 4=Comp
+- {"op":"set_device_enabled","track":0,"device_enabled":[true,true,true,true,true,true,true]} // 7 flags: HPF, Gate, EQ, De-Ess, Comp, Sat, Limiter
+- {"op":"load_clip","track":2,"path":"/absolute/path/file.wav"}       // WAV or MP3 file
+- {"op":"clear_clip","track":2}
+- {"op":"split_clip","track":0,"clip":0,"at_sec":10.5}
+- {"op":"move_clip","clip":3,"target_track":2,"start_sec":4.0}
+- {"op":"trim_clip","track":0,"start_sec":1.0,"end_sec":12.0}          // trim the track's single clip; seconds are relative to clip start (0..dur_sec)
+- {"op":"delete_clip_range","track":0,"start_sec":1.0,"end_sec":2.5}   // delete a range from the track's single clip; seconds relative to clip start
+
+Rules:
+- Only act on tracks and clips that exist in the current project state (except add_track).
+- Omitted fields in set_chain_params / set_eq_band stay unchanged.
+- For questions or advice, return actions: [].
+- Prefer safe, musically sensible values inside the stated ranges. Never invent track ids or clip ids.
+- Briefly summarize what you changed in "reply" and never claim an action that is not present in "actions".
+- Use the conversation history and current project state together; the project state already reflects previously applied actions."#;
 
 #[derive(Debug, Clone)]
 pub struct AiConfig {
@@ -98,13 +154,22 @@ pub struct AiMixer {
 struct ChatCompletionRequest<'a> {
     model: &'a str,
     temperature: f32,
-    messages: [ChatMessage<'a>; 2],
+    messages: Vec<ChatMessage>,
 }
 
 #[derive(Serialize)]
-struct ChatMessage<'a> {
-    role: &'a str,
-    content: &'a str,
+struct ChatMessage {
+    role: String,
+    content: String,
+}
+
+impl ChatMessage {
+    fn new(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: role.to_owned(),
+            content: content.into(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -129,6 +194,96 @@ struct UserPayload<'a> {
     analysis: &'a AudioAnalysisReport,
 }
 
+#[derive(Deserialize)]
+struct ParsedMixResponse {
+    actions: Vec<MixAction>,
+    #[serde(default)]
+    summary: String,
+}
+
+fn sanitize_track_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Rejected empty track name".into());
+    }
+    Ok(trimmed.chars().take(64).collect())
+}
+
+fn clamp_finite(value: f32, min: f32, max: f32, label: &str) -> Result<f32, String> {
+    if !value.is_finite() {
+        return Err(format!("Rejected non-finite {label}"));
+    }
+    Ok(value.clamp(min, max))
+}
+
+fn sanitize_eq_band_patch(band: &mut EqBandPatch) -> Result<(), String> {
+    if let Some(value) = &mut band.freq_hz {
+        *value = clamp_finite(*value, 20.0, 20_000.0, "EQ frequency")?;
+    }
+    if let Some(value) = &mut band.gain_db {
+        *value = clamp_finite(*value, -18.0, 18.0, "EQ gain")?;
+    }
+    if let Some(value) = &mut band.q {
+        *value = clamp_finite(*value, 0.3, 12.0, "EQ Q")?;
+    }
+    Ok(())
+}
+
+fn sanitize_params_patch(params: &mut ChainParamsPatch) -> Result<(), String> {
+    let fields: [(&mut Option<f32>, f32, f32, &str); 11] = [
+        (&mut params.hpf_hz, 20.0, 250.0, "HPF"),
+        (&mut params.gate_thresh_db, -80.0, -10.0, "Gate threshold"),
+        (
+            &mut params.deess_freq_hz,
+            4_000.0,
+            10_000.0,
+            "De-esser frequency",
+        ),
+        (
+            &mut params.deess_thresh_db,
+            -40.0,
+            0.0,
+            "De-esser threshold",
+        ),
+        (
+            &mut params.comp_thresh_db,
+            -48.0,
+            0.0,
+            "Compressor threshold",
+        ),
+        (&mut params.comp_ratio, 1.0, 12.0, "Compressor ratio"),
+        (&mut params.comp_attack_ms, 1.0, 100.0, "Compressor attack"),
+        (
+            &mut params.comp_release_ms,
+            20.0,
+            500.0,
+            "Compressor release",
+        ),
+        (&mut params.comp_makeup_db, -6.0, 18.0, "Compressor makeup"),
+        (&mut params.sat_drive, 0.0, 1.0, "Saturation drive"),
+        (&mut params.sat_mix, 0.0, 1.0, "Saturation mix"),
+    ];
+    for (field, min, max, label) in fields {
+        if let Some(value) = field {
+            *value = clamp_finite(*value, min, max, label)?;
+        }
+    }
+    if let Some(value) = &mut params.limiter_ceiling_db {
+        *value = clamp_finite(*value, -6.0, -0.1, "Limiter ceiling")?;
+    }
+    if let Some(bands) = &mut params.eq_bands {
+        if bands.len() != 6 {
+            return Err(
+                "Rejected set_chain_params: eq_bands must contain exactly 6 entries".into(),
+            );
+        }
+        for band in bands {
+            sanitize_eq_band_patch(band)?;
+        }
+    }
+    Ok(())
+}
+
 impl AiMixer {
     pub fn new(cfg: AiConfig) -> Self {
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
@@ -143,62 +298,52 @@ impl AiMixer {
         Self::new(AiConfig::from_env())
     }
 
-    pub fn suggest(&self, req: &AiEngineerRequest) -> Result<AiEngineerResponse, AiError> {
-        let api_key = req
-            .api_key
-            .as_deref()
+    fn resolve_api_key(&self, api_key: Option<&str>) -> Option<String> {
+        api_key
             .and_then(non_empty_str)
             .or_else(|| self.cfg.api_key.as_deref().and_then(non_empty_str))
             .map(str::to_owned)
-            .or_else(|| non_empty_env("OXIDE_AI_API_KEY"));
+            .or_else(|| non_empty_env("OXIDE_AI_API_KEY"))
+    }
 
-        if req.provider == Provider::OpenAiCompatible && api_key.is_none() {
-            let suggested_params = Self::fallback(&req.analysis);
-            return Ok(AiEngineerResponse {
-                suggested_params,
-                explanation:
-                    "Offline deterministic auto-mix applied (no OXIDE_AI_API_KEY configured)."
-                        .to_owned(),
-            });
-        }
-
-        let base_url = req
-            .base_url
-            .as_deref()
+    fn resolve_base_url(&self, provider: Provider, base_url: Option<&str>) -> String {
+        base_url
             .and_then(non_empty_str)
             .or_else(|| self.cfg.base_url.as_deref().and_then(non_empty_str))
             .map(str::to_owned)
             .or_else(|| non_empty_env("OXIDE_AI_BASE_URL"))
-            .unwrap_or_else(|| match req.provider {
+            .unwrap_or_else(|| match provider {
                 Provider::Ollama => DEFAULT_OLLAMA_BASE_URL.to_owned(),
                 Provider::OpenAiCompatible => DEFAULT_OPENAI_BASE_URL.to_owned(),
-            });
+            })
+    }
 
-        let endpoint = build_chat_completions_url(&base_url);
-        let user_content = serde_json::to_string(&UserPayload {
-            user_prompt: &req.user_prompt,
-            current_params: &req.current_params,
-            analysis: &req.analysis,
-        })
-        .map_err(|err| AiError::ParseJson(err.to_string()))?;
-
-        let body = ChatCompletionRequest {
-            model: &req.model,
-            temperature: 0.2,
-            messages: [
-                ChatMessage {
-                    role: "system",
-                    content: SYSTEM_PROMPT,
-                },
-                ChatMessage {
-                    role: "user",
-                    content: &user_content,
-                },
-            ],
+    fn complete(
+        &self,
+        provider: Provider,
+        base_url: Option<&str>,
+        api_key: Option<&str>,
+        model: &str,
+        temperature: f32,
+        messages: Vec<ChatMessage>,
+    ) -> Result<String, AiError> {
+        let endpoint = build_chat_completions_url(&self.resolve_base_url(provider, base_url));
+        let default_model = match provider {
+            Provider::Ollama => "llama3.1:8b",
+            Provider::OpenAiCompatible => "gpt-4.1-mini",
         };
-
+        let model = if model.trim().is_empty() {
+            default_model
+        } else {
+            model.trim()
+        };
+        let body = ChatCompletionRequest {
+            model,
+            temperature,
+            messages,
+        };
         let mut request = self.client.post(&endpoint).json(&body);
-        if let Some(key) = api_key {
+        if let Some(key) = self.resolve_api_key(api_key) {
             request = request.bearer_auth(key);
         }
 
@@ -216,14 +361,339 @@ impl AiMixer {
             .json()
             .map_err(|err| AiError::InvalidResponse(err.to_string()))?;
 
-        let raw_content = parsed
+        parsed
             .choices
             .into_iter()
             .next()
             .map(|c| c.message.content)
-            .ok_or_else(|| AiError::InvalidResponse("empty choices array".to_owned()))?;
+            .ok_or_else(|| AiError::InvalidResponse("empty choices array".to_owned()))
+    }
 
+    pub fn suggest(&self, req: &AiEngineerRequest) -> Result<AiEngineerResponse, AiError> {
+        if req.provider == Provider::OpenAiCompatible
+            && self.resolve_api_key(req.api_key.as_deref()).is_none()
+        {
+            let suggested_params = Self::fallback(&req.analysis);
+            return Ok(AiEngineerResponse {
+                suggested_params,
+                explanation:
+                    "Offline deterministic auto-mix applied (no OXIDE_AI_API_KEY configured)."
+                        .to_owned(),
+            });
+        }
+
+        let user_content = serde_json::to_string(&UserPayload {
+            user_prompt: &req.user_prompt,
+            current_params: &req.current_params,
+            analysis: &req.analysis,
+        })
+        .map_err(|err| AiError::ParseJson(err.to_string()))?;
+        let raw_content = self.complete(
+            req.provider,
+            req.base_url.as_deref(),
+            req.api_key.as_deref(),
+            &req.model,
+            0.2,
+            vec![
+                ChatMessage::new("system", SYSTEM_PROMPT),
+                ChatMessage::new("user", user_content),
+            ],
+        )?;
         Self::parse_ai_json(&raw_content)
+    }
+
+    pub fn parse_chat_json(raw: &str) -> Result<AiChatResponse, AiError> {
+        let json_str = extract_json_object(raw)
+            .ok_or_else(|| AiError::ParseJson("no JSON object found in AI output".to_owned()))?;
+        serde_json::from_str(json_str).map_err(|err| AiError::ParseJson(err.to_string()))
+    }
+
+    pub fn chat(&self, req: &AiChatRequest) -> Result<AiChatResponse, AiError> {
+        if req.provider == Provider::OpenAiCompatible
+            && self.resolve_api_key(req.api_key.as_deref()).is_none()
+        {
+            return Ok(AiChatResponse {
+                reply: "No API key configured. Add an OpenAI-compatible API key in the AI Chat settings (or configure Ollama) and try again.".to_owned(),
+                actions: Vec::new(),
+                rejected: Vec::new(),
+            });
+        }
+
+        let project_json = serde_json::to_string(&req.project)
+            .map_err(|err| AiError::ParseJson(err.to_string()))?;
+        let mut messages = Vec::with_capacity(req.messages.len() + 2);
+        messages.push(ChatMessage::new("system", CHAT_SYSTEM_PROMPT));
+        messages.push(ChatMessage::new(
+            "system",
+            format!("Current 0xide project state (authoritative JSON): {project_json}"),
+        ));
+        for message in &req.messages {
+            let role = match message.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+            };
+            messages.push(ChatMessage::new(role, message.content.clone()));
+        }
+
+        let raw_content = self.complete(
+            req.provider,
+            req.base_url.as_deref(),
+            req.api_key.as_deref(),
+            &req.model,
+            0.2,
+            messages,
+        )?;
+        let parsed = match Self::parse_chat_json(&raw_content) {
+            Ok(response) => response,
+            Err(AiError::ParseJson(_)) if extract_json_object(&raw_content).is_none() => {
+                return Ok(AiChatResponse {
+                    reply: raw_content.trim().to_owned(),
+                    actions: Vec::new(),
+                    rejected: Vec::new(),
+                });
+            }
+            Err(err) => return Err(err),
+        };
+        let (actions, rejected) = Self::validate_chat_actions(parsed.actions, &req.project);
+        Ok(AiChatResponse {
+            reply: parsed.reply,
+            actions,
+            rejected,
+        })
+    }
+
+    pub fn validate_chat_actions(
+        actions: Vec<ChatAction>,
+        project: &ProjectContext,
+    ) -> (Vec<ChatAction>, Vec<String>) {
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+        for action in actions {
+            match Self::validate_chat_action(action, project) {
+                Ok(action) => accepted.push(action),
+                Err(reason) => rejected.push(reason),
+            }
+        }
+        (accepted, rejected)
+    }
+
+    fn validate_chat_action(
+        mut action: ChatAction,
+        project: &ProjectContext,
+    ) -> Result<ChatAction, String> {
+        let track_exists = |id: TrackId| project.tracks.iter().any(|track| track.id == id);
+        let clip_exists = |id: ClipId| {
+            project
+                .tracks
+                .iter()
+                .any(|track| track.clips.iter().any(|clip| clip.id == id))
+        };
+        let require_track = |id: TrackId| -> Result<(), String> {
+            if track_exists(id) {
+                Ok(())
+            } else {
+                Err(format!("Rejected action on unknown track #{}", id.0))
+            }
+        };
+        match &mut action {
+            ChatAction::SetBpm { bpm } => {
+                *bpm = clamp_finite(*bpm, 40.0, 240.0, "BPM")?;
+            }
+            ChatAction::AddTrack { name, .. } => {
+                if project.tracks.len() >= MAX_TRACKS {
+                    return Err("Rejected add_track: track limit reached".into());
+                }
+                *name = sanitize_track_name(name)?;
+            }
+            ChatAction::RemoveTrack { track } => {
+                let Some(position) = project.tracks.iter().position(|t| t.id == *track) else {
+                    return Err(format!(
+                        "Rejected remove_track on unknown track #{}",
+                        track.0
+                    ));
+                };
+                if position < 2 {
+                    return Err(format!(
+                        "Rejected remove_track: track #{} is a fixed Beat/Vocal track",
+                        track.0
+                    ));
+                }
+            }
+            ChatAction::SetTrackName { track, name } => {
+                require_track(*track)?;
+                *name = sanitize_track_name(name)?;
+            }
+            ChatAction::SetTrackKind { track, .. }
+            | ChatAction::SetTrackEnabled { track, .. }
+            | ChatAction::SetTrackMute { track, .. }
+            | ChatAction::SetTrackSolo { track, .. }
+            | ChatAction::ClearClip { track }
+            | ChatAction::TrimClip { track, .. }
+            | ChatAction::DeleteClipRange { track, .. } => require_track(*track)?,
+            ChatAction::SetTrackGainDb { track, gain_db } => {
+                require_track(*track)?;
+                *gain_db = clamp_finite(*gain_db, -60.0, 12.0, "Gain")?;
+            }
+            ChatAction::SetTrackSend { track, amount, .. } => {
+                require_track(*track)?;
+                *amount = clamp_finite(*amount, 0.0, 1.0, "Send amount")?;
+            }
+            ChatAction::SetChainParams { track, params } => {
+                require_track(*track)?;
+                sanitize_params_patch(params)?;
+            }
+            ChatAction::SetEqBand {
+                track,
+                band,
+                freq_hz,
+                gain_db,
+                q,
+                ..
+            } => {
+                require_track(*track)?;
+                if *band > 5 {
+                    return Err(format!("Rejected set_eq_band: invalid band {}", *band));
+                }
+                if let Some(value) = freq_hz {
+                    *value = clamp_finite(*value, 20.0, 20_000.0, "EQ frequency")?;
+                }
+                if let Some(value) = gain_db {
+                    *value = clamp_finite(*value, -18.0, 18.0, "EQ gain")?;
+                }
+                if let Some(value) = q {
+                    *value = clamp_finite(*value, 0.3, 12.0, "EQ Q")?;
+                }
+            }
+            ChatAction::SetOrder { track, order } => {
+                require_track(*track)?;
+                if order.len() != 5 {
+                    return Err("Rejected set_order: order must contain 5 device ids".into());
+                }
+                let mut seen = [false; 5];
+                for slot in order.iter() {
+                    let index = usize::from(*slot);
+                    if index >= 5 || seen[index] {
+                        return Err(
+                            "Rejected set_order: order must be a permutation of 0..4".into()
+                        );
+                    }
+                    seen[index] = true;
+                }
+            }
+            ChatAction::SetDeviceEnabled {
+                track,
+                device_enabled,
+            } => {
+                require_track(*track)?;
+                if device_enabled.len() != 7 {
+                    return Err("Rejected set_device_enabled: 7 flags are required".into());
+                }
+            }
+            ChatAction::LoadClip { track, path } => {
+                require_track(*track)?;
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    return Err("Rejected load_clip: path is empty".into());
+                }
+                let extension = Path::new(trimmed)
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if extension != "wav" && extension != "mp3" {
+                    return Err("Rejected load_clip: only WAV or MP3 files are supported".into());
+                }
+                *path = trimmed.to_owned();
+            }
+            ChatAction::SplitClip {
+                track,
+                clip,
+                at_sec,
+            } => {
+                require_track(*track)?;
+                let Some(target) = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == *track)
+                    .and_then(|t| t.clips.iter().find(|c| c.id == *clip))
+                else {
+                    return Err(format!(
+                        "Rejected split_clip: track #{} has no clip #{}",
+                        track.0, clip.0
+                    ));
+                };
+                if !at_sec.is_finite()
+                    || *at_sec <= target.start_sec
+                    || *at_sec >= target.start_sec + target.dur_sec
+                {
+                    return Err(
+                        "Rejected split_clip: split position must be inside the clip".into(),
+                    );
+                }
+            }
+            ChatAction::MoveClip {
+                clip,
+                target_track,
+                start_sec,
+            } => {
+                if !clip_exists(*clip) {
+                    return Err(format!("Rejected move_clip: unknown clip #{}", clip.0));
+                }
+                require_track(*target_track)?;
+                if !start_sec.is_finite() || !(0.0..=86_400.0).contains(start_sec) {
+                    return Err("Rejected move_clip: start_sec must be between 0 and 86400".into());
+                }
+            }
+        }
+        if let ChatAction::TrimClip {
+            track,
+            start_sec,
+            end_sec,
+        }
+        | ChatAction::DeleteClipRange {
+            track,
+            start_sec,
+            end_sec,
+        } = &action
+        {
+            if !start_sec.is_finite()
+                || !end_sec.is_finite()
+                || *start_sec < 0.0
+                || start_sec >= end_sec
+            {
+                return Err(
+                    "Rejected clip range edit: start_sec must be >= 0 and < end_sec".into(),
+                );
+            }
+            let clips = &project
+                .tracks
+                .iter()
+                .find(|t| t.id == *track)
+                .ok_or_else(|| format!("Rejected clip range edit: unknown track #{}", track.0))?
+                .clips;
+            let [clip] = clips.as_slice() else {
+                return Err("Rejected clip range edit: track must have exactly one clip".into());
+            };
+            if *end_sec > clip.dur_sec + 0.05 {
+                return Err(
+                    "Rejected clip range edit: end_sec must not exceed clip duration".into(),
+                );
+            }
+        }
+        Ok(action)
+    }
+
+    pub fn parse_mix_json(raw: &str, valid_tracks: &[TrackId]) -> Result<AiMixResponse, AiError> {
+        let json_str = extract_json_object(raw)
+            .ok_or_else(|| AiError::ParseJson("no JSON object found in AI output".to_owned()))?;
+        let parsed: ParsedMixResponse =
+            serde_json::from_str(json_str).map_err(|err| AiError::ParseJson(err.to_string()))?;
+        let (actions, rejected) = Self::validate_and_clamp_actions(parsed.actions, valid_tracks);
+        Ok(AiMixResponse {
+            actions,
+            rejected,
+            summary: parsed.summary,
+        })
     }
 
     pub fn parse_ai_json(raw: &str) -> Result<AiEngineerResponse, AiError> {
@@ -425,6 +895,11 @@ fn extract_json_object(raw: &str) -> Option<&str> {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use shared::{AiChatMessage, ProjectTrackContext};
+
     use super::*;
 
     fn sample_analysis() -> AudioAnalysisReport {
@@ -625,6 +1100,332 @@ mod tests {
         assert!(!a.actions.is_empty());
         assert!(a.rejected.is_empty());
     }
+
+    fn chat_project() -> ProjectContext {
+        ProjectContext {
+            bpm: 128.0,
+            tracks: vec![
+                ProjectTrackContext {
+                    id: TrackId(0),
+                    name: "Beat".into(),
+                    kind: TrackKind::Audio,
+                    enabled: true,
+                    mute: false,
+                    solo: false,
+                    gain_db: 0.0,
+                    reverb_send: 0.0,
+                    delay_send: 0.0,
+                    params: VocalChainParams::default(),
+                    order: [0, 1, 2, 3, 4],
+                    device_enabled: [true; 7],
+                    clips: vec![shared::ProjectClipContext {
+                        id: ClipId(0),
+                        name: "beat.wav".into(),
+                        start_sec: 0.0,
+                        dur_sec: 10.0,
+                    }],
+                    analysis: Some(sample_analysis()),
+                },
+                ProjectTrackContext {
+                    id: TrackId(1),
+                    name: "Vocal".into(),
+                    kind: TrackKind::Vocal,
+                    enabled: true,
+                    mute: false,
+                    solo: false,
+                    gain_db: 0.0,
+                    reverb_send: 0.0,
+                    delay_send: 0.0,
+                    params: VocalChainParams::default(),
+                    order: [0, 1, 2, 3, 4],
+                    device_enabled: [true; 7],
+                    clips: Vec::new(),
+                    analysis: None,
+                },
+                ProjectTrackContext {
+                    id: TrackId(2),
+                    name: "Keys".into(),
+                    kind: TrackKind::Vocal,
+                    enabled: true,
+                    mute: false,
+                    solo: false,
+                    gain_db: 0.0,
+                    reverb_send: 0.0,
+                    delay_send: 0.0,
+                    params: VocalChainParams::default(),
+                    order: [0, 1, 2, 3, 4],
+                    device_enabled: [true; 7],
+                    clips: Vec::new(),
+                    analysis: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn parse_chat_json_extracts_reply_and_actions() {
+        let raw = r#"```json
+{
+  "reply": "Lowered the beat a little.",
+  "actions": [
+    {"op": "set_track_gain_db", "track": 0, "gain_db": -2.0},
+    {"op": "set_eq_band", "track": 0, "band": 0, "gain_db": 1.5}
+  ]
+}
+```"#;
+        let parsed = AiMixer::parse_chat_json(raw).expect("chat JSON should parse");
+        assert_eq!(parsed.reply, "Lowered the beat a little.");
+        assert_eq!(parsed.actions.len(), 2);
+        assert_eq!(
+            parsed.actions[0],
+            ChatAction::SetTrackGainDb {
+                track: TrackId(0),
+                gain_db: -2.0,
+            }
+        );
+    }
+
+    #[test]
+    fn validate_chat_actions_clamps_and_rejects_bad_actions() {
+        let project = chat_project();
+        let actions = vec![
+            ChatAction::SetBpm { bpm: 999.0 },
+            ChatAction::SetTrackGainDb {
+                track: TrackId(0),
+                gain_db: 99.0,
+            },
+            ChatAction::SetTrackSend {
+                track: TrackId(1),
+                bus: AuxBus::Reverb,
+                amount: 2.0,
+            },
+            ChatAction::SetChainParams {
+                track: TrackId(0),
+                params: ChainParamsPatch {
+                    hpf_hz: Some(999.0),
+                    comp_ratio: Some(f32::NAN),
+                    eq_bands: None,
+                    ..ChainParamsPatch::default()
+                },
+            },
+            ChatAction::SetEqBand {
+                track: TrackId(0),
+                band: 9,
+                freq_hz: None,
+                gain_db: Some(99.0),
+                q: None,
+                enabled: None,
+            },
+            ChatAction::SetEqBand {
+                track: TrackId(0),
+                band: 0,
+                freq_hz: Some(10.0),
+                gain_db: Some(99.0),
+                q: Some(0.1),
+                enabled: Some(false),
+            },
+            ChatAction::RemoveTrack { track: TrackId(0) },
+            ChatAction::RemoveTrack { track: TrackId(2) },
+            ChatAction::SetTrackName {
+                track: TrackId(1),
+                name: "   ".into(),
+            },
+            ChatAction::SetTrackName {
+                track: TrackId(1),
+                name: "  Lead Vocal  ".into(),
+            },
+            ChatAction::SetOrder {
+                track: TrackId(0),
+                order: vec![0, 0, 1, 2, 3],
+            },
+            ChatAction::SetOrder {
+                track: TrackId(0),
+                order: vec![4, 3, 2, 1, 0],
+            },
+            ChatAction::SetDeviceEnabled {
+                track: TrackId(0),
+                device_enabled: vec![true; 6],
+            },
+            ChatAction::TrimClip {
+                track: TrackId(0),
+                start_sec: 5.0,
+                end_sec: 1.0,
+            },
+            ChatAction::SplitClip {
+                track: TrackId(0),
+                clip: ClipId(0),
+                at_sec: 4.0,
+            },
+            ChatAction::SetChainParams {
+                track: TrackId(0),
+                params: ChainParamsPatch {
+                    eq_bands: Some(vec![EqBandPatch::default(); 6]),
+                    ..ChainParamsPatch::default()
+                },
+            },
+        ];
+        let (accepted, rejected) = AiMixer::validate_chat_actions(actions, &project);
+        assert!(accepted.contains(&ChatAction::SetBpm { bpm: 240.0 }));
+        assert!(accepted.contains(&ChatAction::SetTrackGainDb {
+            track: TrackId(0),
+            gain_db: 12.0,
+        }));
+        assert!(accepted.contains(&ChatAction::SetTrackSend {
+            track: TrackId(1),
+            bus: AuxBus::Reverb,
+            amount: 1.0,
+        }));
+        assert!(accepted.contains(&ChatAction::RemoveTrack { track: TrackId(2) }));
+        assert!(accepted.contains(&ChatAction::SetTrackName {
+            track: TrackId(1),
+            name: "Lead Vocal".into(),
+        }));
+        assert!(accepted.contains(&ChatAction::SetOrder {
+            track: TrackId(0),
+            order: vec![4, 3, 2, 1, 0],
+        }));
+        assert!(accepted.contains(&ChatAction::SetEqBand {
+            track: TrackId(0),
+            band: 0,
+            freq_hz: Some(20.0),
+            gain_db: Some(18.0),
+            q: Some(0.3),
+            enabled: Some(false),
+        }));
+        assert!(accepted.contains(&ChatAction::SplitClip {
+            track: TrackId(0),
+            clip: ClipId(0),
+            at_sec: 4.0,
+        }));
+        assert_eq!(rejected.len(), 7, "rejected: {rejected:?}");
+        assert!(rejected.iter().any(|reason| reason.contains("non-finite")));
+        assert!(rejected
+            .iter()
+            .any(|reason| reason.contains("fixed Beat/Vocal")));
+        assert!(rejected
+            .iter()
+            .any(|reason| reason.contains("invalid band")));
+    }
+
+    #[test]
+    fn parse_mix_json_validates_and_clamps_actions() {
+        let raw = r#"{
+          "actions": [
+            {"track": 0, "op": "SetGainDb", "value": 99.0, "reason": "clamp"},
+            {"track": 99, "op": "SetGainDb", "value": -3.0, "reason": "unknown"}
+          ],
+          "summary": "Mixed."
+        }"#;
+        let parsed = AiMixer::parse_mix_json(raw, &[TrackId(0)]).expect("mix JSON should parse");
+        assert_eq!(parsed.summary, "Mixed.");
+        assert_eq!(parsed.actions.len(), 1);
+        assert_eq!(parsed.actions[0].op, MixActionOp::SetGainDb(12.0));
+        assert_eq!(parsed.rejected.len(), 1);
+    }
+
+    #[test]
+    fn chat_without_key_returns_configuration_help() {
+        if env::var("OXIDE_AI_API_KEY").is_ok() {
+            return;
+        }
+        let mixer = AiMixer::new(AiConfig::default());
+        let req = AiChatRequest {
+            provider: Provider::OpenAiCompatible,
+            base_url: None,
+            api_key: None,
+            model: "gpt-4.1-mini".into(),
+            messages: vec![AiChatMessage {
+                role: ChatRole::User,
+                content: "hello".into(),
+            }],
+            project: chat_project(),
+        };
+        let response = mixer.chat(&req).expect("missing key should be reported");
+        assert!(response.reply.contains("No API key"));
+        assert!(response.actions.is_empty());
+    }
+
+    #[test]
+    fn chat_calls_endpoint_without_leaking_key_and_validates_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(header_end) = text.find("\r\n\r\n") {
+                    let headers = &text[..header_end];
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_string();
+            let content = r#"{"reply":"Lowered gain.","actions":[{"op":"set_track_gain_db","track":0,"gain_db":-2.0},{"op":"set_track_gain_db","track":99,"gain_db":-2.0}]}"#;
+            let body = serde_json::json!({
+                "choices": [{"message": {"content": content}}]
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            text
+        });
+
+        let mixer = AiMixer::new(AiConfig::default());
+        let req = AiChatRequest {
+            provider: Provider::OpenAiCompatible,
+            base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+            api_key: Some("secret-test-key".into()),
+            model: "gpt-4.1-mini".into(),
+            messages: vec![AiChatMessage {
+                role: ChatRole::User,
+                content: "lower the beat".into(),
+            }],
+            project: chat_project(),
+        };
+        let response = mixer.chat(&req).expect("mock chat should succeed");
+        assert_eq!(response.reply, "Lowered gain.");
+        assert_eq!(
+            response.actions,
+            vec![ChatAction::SetTrackGainDb {
+                track: TrackId(0),
+                gain_db: -2.0,
+            }]
+        );
+        assert_eq!(response.rejected.len(), 1);
+        let raw_request = handle.join().expect("server thread");
+        assert!(
+            raw_request.contains("authorization: Bearer secret-test-key")
+                || raw_request.contains("Authorization: Bearer secret-test-key")
+        );
+        let body_start = raw_request.find("\r\n\r\n").map(|index| index + 4).unwrap();
+        let body = &raw_request[body_start..];
+        assert!(!body.contains("secret-test-key"));
+        assert!(body.contains("Current 0xide project state"));
+        assert!(body.contains("Beat"));
+    }
 }
 
 impl AiMixer {
@@ -646,14 +1447,20 @@ impl AiMixer {
                 }
                 MixActionOp::SetGainDb(db) => {
                     if !db.is_finite() {
-                        rejected.push(format!("Rejected non-finite gain on track #{}", action.track.0));
+                        rejected.push(format!(
+                            "Rejected non-finite gain on track #{}",
+                            action.track.0
+                        ));
                         continue;
                     }
                     *db = db.clamp(-60.0, 12.0);
                 }
                 MixActionOp::SetSend { amount, .. } => {
                     if !amount.is_finite() {
-                        rejected.push(format!("Rejected non-finite send on track #{}", action.track.0));
+                        rejected.push(format!(
+                            "Rejected non-finite send on track #{}",
+                            action.track.0
+                        ));
                         continue;
                     }
                     *amount = amount.clamp(0.0, 1.0);
@@ -670,7 +1477,10 @@ impl AiMixer {
                         }
                     });
                     if !valid {
-                        rejected.push(format!("Rejected invalid FX order on track #{}", action.track.0));
+                        rejected.push(format!(
+                            "Rejected invalid FX order on track #{}",
+                            action.track.0
+                        ));
                         continue;
                     }
                 }
@@ -719,14 +1529,31 @@ impl AiMixer {
     }
 
     pub fn suggest_mix(&self, req: &AiMixRequest) -> Result<AiMixResponse, AiError> {
-        // Offline deterministic fallback when no API key is configured for OpenAiCompatible
+        // Offline deterministic fallback when no API key is configured for OpenAiCompatible.
         if req.provider == Provider::OpenAiCompatible
-            && req.api_key.as_deref().unwrap_or("").trim().is_empty()
-            && self.cfg.api_key.as_deref().unwrap_or("").trim().is_empty()
+            && self.resolve_api_key(req.api_key.as_deref()).is_none()
         {
             return Ok(Self::fallback_mix(req));
         }
-        // For Ollama or configured OpenAiCompatible, fall back safely if network/endpoint is unavailable
-        Ok(Self::fallback_mix(req))
+        let payload = serde_json::json!({
+            "user_prompt": req.user_prompt,
+            "tracks": req.tracks,
+            "mix_analysis": req.mix_analysis,
+        });
+        let user_content =
+            serde_json::to_string(&payload).map_err(|err| AiError::ParseJson(err.to_string()))?;
+        let raw_content = self.complete(
+            req.provider,
+            req.base_url.as_deref(),
+            req.api_key.as_deref(),
+            &req.model,
+            0.2,
+            vec![
+                ChatMessage::new("system", MIX_SYSTEM_PROMPT),
+                ChatMessage::new("user", user_content),
+            ],
+        )?;
+        let valid_tracks: Vec<TrackId> = req.tracks.iter().map(|track| track.track_id).collect();
+        Self::parse_mix_json(&raw_content, &valid_tracks)
     }
 }

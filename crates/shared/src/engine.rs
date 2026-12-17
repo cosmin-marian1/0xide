@@ -65,6 +65,7 @@ pub enum EngineCommand {
     SetClipTrim(TrackId, f32, f32),
     DeleteClipRange(TrackId, f32, f32),
     SetTrackEnabled(TrackId, bool),
+    SetTrackName(TrackId, String),
     SetTrackGainDb(TrackId, f32),
     SetTrackSend(TrackId, AuxBus, f32),
     SetTrackMute(TrackId, bool),

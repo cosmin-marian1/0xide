@@ -1,6 +1,6 @@
 # 0xide
 
-**Open-source DAW written in Rust with a built-in AI Sound Engineer — fast, native, liquid glass.**
+**Open-source DAW written in Rust with a built-in full-project AI Chat — fast, native, liquid glass.**
 
 <p align="center">
   <img src="docs/screenshots/workspace-dark.png" alt="0xide workspace: Playlist, unified Chain FX + Mixer, and audio-reactive ASCII Saturn" width="100%" />
@@ -9,8 +9,8 @@
 0xide is a desktop music production app built on **Rust + Tauri v2 + React/TypeScript**.
 It combines a non-destructive multitrack timeline, a stock vocal/effects chain with a
 real FFT analyzer, an integrated FL Studio-style chain + mixer workspace, and an AI
-engineer that can analyze your mix and propose parameter changes with clamping and
-diff preview.
+chat that reads the full project, edits every parameter and keeps a persistent
+conversation with clamping and single-undo action batches.
 
 <p>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white" />
@@ -79,19 +79,22 @@ diff preview.
 - 64-band log-spaced FFT spectrum analyzer (`dsp::SpectrumAnalyzer`), allocation-free
   hot paths (`alloc_probe` tests), reverb/delay aux buses and the stock chain presets.
 
-### AI Sound Engineer
+### AI Chat (full-project assistant)
 - Works with **Ollama** or any **OpenAI-compatible** endpoint; provider, model,
-  Base URL and a masked API key persist locally.
-- **Mix Track**: analyzes the selected track's report (EBU R128 + band energies) and
-  proposes chain parameters with explanation and **Accept / Reject** diff.
-- **Mix All**: analyzes every track after its FX chain plus the full mix and returns a
-  list of per-track **actions** (`SetChainParams`, `SetGainDb`, `SetSend`, `SetOrder`,
-  `SetDeviceEnabled`) with a reason for each. The backend validates and clamps every
-  action individually (invalid ones are rejected on their own); the UI shows a diff per
-  track with a checkbox per action, and **Accept** applies only checked actions as a
-  single undo step. Nothing is applied without Accept.
-- Every suggestion is clamped before touching DSP; without a provider it uses a
-  deterministic offline fallback.
+  base URL and a masked API key persist locally. The chat panel is open by default and
+  remembers whether you closed it.
+- **Persistent conversation**: each message and its applied/rejected actions are kept
+  in `localStorage` across restarts; the thread is also sent back as context.
+- The assistant receives the full project state (tempo, tracks, clips, gain, sends,
+  chain/EQ values, FX order, device switches) plus cached EBU R128 / band analysis and
+  returns structured actions. Actions apply immediately as a **single undo step**
+  (`Ctrl+Z` reverts the whole turn), and the reply lists every change.
+- **Every editable project value** is exposed: tempo; add/remove/rename/kind/enable/
+  mute/solo tracks; gain; Reverb/Delay sends; all chain and EQ parameters (patch or
+  per-band); FX order; device switches; load/clear/split/move/trim/delete clips.
+- The Rust backend validates and clamps every action; unknown tracks/clips, invalid
+  orders, non-finite numbers and malformed ranges are rejected and shown in the chat
+  instead of touching the engine.
 
 ### Liquid Glass UI
 - Translucent glass panels with gradient sheen, `backdrop-filter`, specular rims and
@@ -176,7 +179,7 @@ cargo run -p ui-tauri
 cargo test --workspace
 
 cd crates/ui-tauri/web
-npm test          # Vitest: DSP UI engine, ASCII/Saturn, AI clamping/diff
+npm test          # Vitest: DSP UI engine, ASCII/Saturn, AI chat actions
 npm run typecheck
 npm run build
 ```
@@ -197,8 +200,10 @@ npm run build
    **A/B Bypass** to compare.
 4. **Mix**: the Mixer strips live next to the chain — adjust gain, sends, M/S and watch
    the VU meters. Arm a track with the red dot and press `Rec` or `R` to record a mic take.
-5. **Ask the AI Engineer**: open the AI panel, describe the sound you want and press
-   **Analyze & Mix**. Review the explanation and diff, then **Accept** or **Reject**.
+5. **Chat with the AI**: the **AI Chat** panel is open by default — use its gear to set
+   provider/model and API key, then describe what you want (e.g. “lower the beat 2 dB,
+   boost 250 Hz a little and add 15% reverb to the vocal”). Changes are applied in one
+   undo step and listed in the message; `Ctrl+Z` reverts the turn.
 6. **Save / export**: `File → Save Project (.0x)`, reopen it later, and export a WAV mix.
 
 ### Keyboard shortcuts
@@ -222,7 +227,7 @@ npm run build
 ## Roadmap / open items
 
 - Live LUFS / true-peak meters wired into the top Transport.
-- Streaming AI responses and conversational follow-up edits.
+- Streaming AI responses.
 - Warp markers, quantize to transients, time-stretch/pitch UI controls.
 - MIDI input, pattern/piano-roll UI, sampler and 808 synth editors.
 - CLAP/LV2 plugin hosting with plugin delay compensation.

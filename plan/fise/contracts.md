@@ -56,7 +56,7 @@ pub struct AudioAnalysisReport {
 ## 3. `EngineCommand` & `MeterSnapshot` (UI ↔ Audio Engine, lock-free)
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
 - V0.2: `TrackId(pub u32)` este un ID stabil, serializat ca număr JSON. ID-urile 0 și 1 identifică Beat și Vocal. ID-ul unui track rămâne același când alt track este șters.
-- `AddTrack { id: TrackId, name: String, kind: TrackKind }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
+- `AddTrack { id: TrackId, name: String, kind: TrackKind }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackName(TrackId, String)` (nume 1..=64 caractere, trim), `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
 - `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` rămâne pentru compatibilitate (nu mai există limită de durată), iar `recording_error` semnalează că stream-ul de captură spre disc a fost oprit (buffer plin / eroare scriere) — UI-ul afișează eroarea. Câmpurile V0.1 rămân disponibile.
 - `Engine::live_waveform()` citește `Option<WaveformPeaks>` dintr-un triple buffer separat. `peaks[..len]` conține maxime absolute pentru captură, până la 2048 de valori. `frames_per_peak`, `frame_count` și `sample_rate` poziționează forma de undă pe axa timpului. `done` marchează finalul capturii, inclusiv trunchierea.
 
@@ -112,3 +112,13 @@ pub enum Provider {
 ```
 
 - F0.4: `Undo` și `Redo` restaurează editări ale proiectului. Comenzile de transport și monitorizare rămân independente.
+
+
+## 5. Contract AI Chat (`shared::ai` ↔ `ai-mixer` ↔ UI)
+
+- `AiChatRequest { provider, base_url, api_key, model, messages: Vec<AiChatMessage>, project: ProjectContext }`, unde `AiChatMessage { role: ChatRole (user/assistant), content }` și `ProjectContext { bpm, tracks: Vec<ProjectTrackContext> }`.
+- `ProjectTrackContext` conține toate valorile editabile ale pistei (`id`, `name`, `kind`, `enabled`, `mute`, `solo`, `gain_db`, `reverb_send`, `delay_send`, `params`, `order`, `device_enabled`), clipurile (`id`, `name`, `start_sec`, `dur_sec`) și opțional `analysis: AudioAnalysisReport` (cache în UI după conținutul clipurilor). Cheia API nu este trimisă niciodată modelului.
+- `AiChatResponse { reply, actions: Vec<ChatAction>, rejected: Vec<String> }`. Modelul întoarce JSON `{ "reply", "actions" }`; `ChatAction` este enum-ul `#[serde(tag = "op", rename_all = "snake_case")]` cu: `set_bpm`, `add_track`, `remove_track`, `set_track_name`, `set_track_kind`, `set_track_enabled`, `set_track_mute`, `set_track_solo`, `set_track_gain_db`, `set_track_send`, `set_chain_params` (patch `ChainParamsPatch`), `set_eq_band`, `set_order`, `set_device_enabled`, `load_clip`, `clear_clip`, `split_clip`, `move_clip`, `trim_clip`, `delete_clip_range`.
+- `ai-mixer::AiMixer::validate_chat_actions` validează/clamp-ează fiecare acțiune înainte de a ajunge în engine (track/clip existent, BPM 40..240, gain -60..12 dB, sends 0..1, parametrii chain/EQ în limitele din `VocalChainParams::clamped`, ordine permutare 0..4, 7 flag-uri device, intervale clip finite). Acțiunile invalide sunt raportate în `rejected`, nu aplicate.
+- UI-ul (`crates/ui-tauri/web/src/lib/aiChat.ts`) transformă acțiunile în `EngineCommand`-uri și le trimite în `BeginUndoGroup`/`EndUndoGroup` (un singur pas de undo); `AddTrack` primește următorul ID liber. Istoricul chatului și starea panoului se păstrează în `localStorage` (`0xide-ai-chat-v1`, `0xide-ai-open`).
+- `suggest_mix` apelează acum efectiv modelul (fallback determinist doar fără cheie API pentru `OpenAiCompatible`); erorile HTTP/JSON sunt întoarse către UI, nu ascunse.

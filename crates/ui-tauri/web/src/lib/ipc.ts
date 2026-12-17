@@ -153,6 +153,7 @@ export type EngineCommand =
   | { SetClipTrim: [TrackId, number, number] }
   | { DeleteClipRange: [TrackId, number, number] }
   | { SetTrackEnabled: [TrackId, boolean] }
+  | { SetTrackName: [TrackId, string] }
   | { SetTrackGainDb: [TrackId, number] }
   | { SetTrackSend: [TrackId, AuxBus, number] }
   | { SetTrackMute: [TrackId, boolean] }
@@ -482,6 +483,123 @@ export interface AiMixResponse {
   actions: MixAction[];
   rejected: string[];
   summary: string;
+}
+
+export type ChatRole = "user" | "assistant";
+
+export interface AiChatMessage {
+  role: ChatRole;
+  content: string;
+}
+
+export interface ProjectClipContext {
+  id: ClipId;
+  name: string;
+  start_sec: number;
+  dur_sec: number;
+}
+
+export interface ProjectTrackContext {
+  id: TrackId;
+  name: string;
+  kind: TrackKind;
+  enabled: boolean;
+  mute: boolean;
+  solo: boolean;
+  gain_db: number;
+  reverb_send: number;
+  delay_send: number;
+  params: VocalChainParams;
+  order: number[];
+  device_enabled: boolean[];
+  clips: ProjectClipContext[];
+  analysis?: AudioAnalysisReport | null;
+}
+
+export interface ProjectContext {
+  bpm: number;
+  tracks: ProjectTrackContext[];
+}
+
+export interface EqBandPatch {
+  freq_hz?: number;
+  gain_db?: number;
+  q?: number;
+  enabled?: boolean;
+}
+
+export interface ChainParamsPatch {
+  bypass?: boolean;
+  hpf_hz?: number;
+  gate_thresh_db?: number;
+  eq_bands?: EqBandPatch[];
+  deess_freq_hz?: number;
+  deess_thresh_db?: number;
+  comp_thresh_db?: number;
+  comp_ratio?: number;
+  comp_attack_ms?: number;
+  comp_release_ms?: number;
+  comp_makeup_db?: number;
+  sat_drive?: number;
+  sat_mix?: number;
+  limiter_ceiling_db?: number;
+}
+
+export type ChatAction =
+  | { op: "set_bpm"; bpm: number }
+  | { op: "add_track"; name: string; kind: TrackKind }
+  | { op: "remove_track"; track: TrackId }
+  | { op: "set_track_name"; track: TrackId; name: string }
+  | { op: "set_track_kind"; track: TrackId; kind: TrackKind }
+  | { op: "set_track_enabled"; track: TrackId; enabled: boolean }
+  | { op: "set_track_mute"; track: TrackId; mute: boolean }
+  | { op: "set_track_solo"; track: TrackId; solo: boolean }
+  | { op: "set_track_gain_db"; track: TrackId; gain_db: number }
+  | { op: "set_track_send"; track: TrackId; bus: AuxBus; amount: number }
+  | { op: "set_chain_params"; track: TrackId; params: ChainParamsPatch }
+  | {
+      op: "set_eq_band";
+      track: TrackId;
+      band: number;
+      freq_hz?: number;
+      gain_db?: number;
+      q?: number;
+      enabled?: boolean;
+    }
+  | { op: "set_order"; track: TrackId; order: number[] }
+  | { op: "set_device_enabled"; track: TrackId; device_enabled: boolean[] }
+  | { op: "load_clip"; track: TrackId; path: string }
+  | { op: "clear_clip"; track: TrackId }
+  | { op: "split_clip"; track: TrackId; clip: ClipId; at_sec: number }
+  | { op: "move_clip"; clip: ClipId; target_track: TrackId; start_sec: number }
+  | { op: "trim_clip"; track: TrackId; start_sec: number; end_sec: number }
+  | { op: "delete_clip_range"; track: TrackId; start_sec: number; end_sec: number };
+
+export interface AiChatRequest {
+  provider: Provider;
+  base_url: string | null;
+  api_key: string | null;
+  model: string;
+  messages: AiChatMessage[];
+  project: ProjectContext;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  actions: ChatAction[];
+  rejected: string[];
+}
+
+export async function runAiChat(req: AiChatRequest): Promise<AiChatResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      reply:
+        "Offline preview: the chat is connected in the Tauri app. I can edit tempo, tracks, chain parameters, sends, devices and clips there.",
+      actions: [],
+      rejected: [],
+    };
+  }
+  return invoke<AiChatResponse>("ai_chat", { req });
 }
 
 export async function runAiMixFull(req: AiMixRequest): Promise<AiMixResponse> {
