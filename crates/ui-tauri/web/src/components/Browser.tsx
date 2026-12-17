@@ -82,7 +82,7 @@ export function Browser({
 
   const handleChooseFolder = async () => {
     try {
-      const dir = await openFolderDialog("Alege folder cu fișiere audio");
+      const dir = await openFolderDialog("Choose audio folder");
       if (dir) setDirectory(dir);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -173,9 +173,9 @@ export function Browser({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Caută sample..."
+          placeholder="Search samples..."
           className="min-w-0 flex-1 bg-transparent text-xs text-[var(--fg)] outline-none placeholder:text-[var(--fg-muted)]"
-          aria-label="Caută în browser"
+          aria-label="Search browser"
         />
       </div>
 

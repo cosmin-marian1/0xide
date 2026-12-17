@@ -4,10 +4,10 @@ import { useState } from "react";
 export type AppTheme = "lilac" | "amber" | "crimson" | "emerald" | "ocean" | "light";
 
 const THEMES: Array<{ id: AppTheme; label: string; swatch: string }> = [
-  { id: "lilac", label: "Mov (Default)", swatch: "#c9a7ff" },
-  { id: "amber", label: "Portocaliu", swatch: "#fb923c" },
-  { id: "crimson", label: "Roșu închis", swatch: "#f43f5e" },
-  { id: "emerald", label: "Smarald", swatch: "#34d399" },
+  { id: "lilac", label: "Purple (Default)", swatch: "#c9a7ff" },
+  { id: "amber", label: "Orange", swatch: "#fb923c" },
+  { id: "crimson", label: "Dark Red", swatch: "#f43f5e" },
+  { id: "emerald", label: "Emerald", swatch: "#34d399" },
   { id: "ocean", label: "Ocean", swatch: "#60a5fa" },
   { id: "light", label: "Light", swatch: "#f4f1f9" },
 ];

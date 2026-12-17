@@ -6,19 +6,19 @@ interface ShortcutsHelpProps {
 }
 
 const SHORTCUTS = [
-  ["Space", "Play / Stop (cu loop pe selecția activă)"],
+  ["Space", "Play / Stop (loops active selection)"],
   ["R", "Start / Stop Record"],
-  ["M", "Mute pista selectată"],
-  ["S", "Solo pista selectată"],
-  ["B", "Toggle bypass FX pe pista selectată"],
-  ["Shift+Drag", "Selectează interval pe pistă (sau modul Select)"],
-  ["Del", "Șterge selecția sau clipul pistei selectate"],
+  ["M", "Mute selected track"],
+  ["S", "Solo selected track"],
+  ["B", "Toggle FX bypass on selected track"],
+  ["Shift+Drag", "Select time range on track (or Select mode)"],
+  ["Del", "Delete selection or clip on selected track"],
   ["Ctrl+Z", "Undo"],
   ["Ctrl+Shift+Z", "Redo"],
-  ["Ctrl+K", "Paletă de comenzi"],
-  ["Ctrl+B", "Arată / ascunde Browserul"],
-  ["?", "Afișează / ascunde scurtături"],
-  ["Esc", "Stop / Închide dialog"],
+  ["Ctrl+K", "Command Palette"],
+  ["Ctrl+B", "Toggle Browser sidebar"],
+  ["?", "Show / hide shortcuts"],
+  ["Esc", "Stop / Close dialog"],
 ];
 
 export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
@@ -32,11 +32,11 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
         className="glass-panel flex w-full max-w-md flex-col gap-3 rounded-md p-4 text-xs"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="Scurtături tastatură"
+        aria-label="Keyboard Shortcuts"
       >
         <div className="flex items-center justify-between">
-          <h2 className="m-0 text-sm font-semibold text-[var(--fg)]">Scurtături tastatură</h2>
-          <button className="daw-btn px-1.5" onClick={onClose} aria-label="Închide">
+          <h2 className="m-0 text-sm font-semibold text-[var(--fg)]">Keyboard Shortcuts</h2>
+          <button className="daw-btn px-1.5" onClick={onClose} aria-label="Close">
             <X size={13} />
           </button>
         </div>

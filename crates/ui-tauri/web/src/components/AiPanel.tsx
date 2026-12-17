@@ -28,7 +28,7 @@ export function AiPanel({
 }: AiPanelProps) {
   const [provider, setProvider] = useState<Provider>("Ollama");
   const [model, setModel] = useState("llama3.1:8b");
-  const [prompt, setPrompt] = useState("Vocal curat, prezent, controlat pe dinamica");
+  const [prompt, setPrompt] = useState("Clean, present vocal with controlled dynamics");
   const [proposal, setProposal] = useState<{
     targetTrackId: TrackId;
     targetName: string;

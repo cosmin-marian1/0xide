@@ -1,4 +1,5 @@
 import {
+  Circle,
   Play,
   Plus,
   Scissors,
@@ -16,7 +17,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
+import type { ClipId, TrackId, TrackKind, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
 
@@ -42,6 +43,7 @@ interface PlaylistProps {
   onAddTrack: () => void;
   onRemoveTrack: (id: TrackId) => void;
   onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
+  onSetTrackKind: (id: TrackId, kind: TrackKind) => void;
   onSeek: (sec: number) => void;
   onLoadClip: (trackId: TrackId, path: string) => void;
   onMoveClip: (clipId: ClipId, targetTrackId: TrackId, startSec: number) => void;
@@ -127,6 +129,7 @@ export function Playlist({
   onAddTrack,
   onRemoveTrack,
   onToggleTrackEnabled,
+  onSetTrackKind,
   onSeek,
   onLoadClip,
   onMoveClip,
@@ -479,19 +482,44 @@ export function Playlist({
                   >
                     {track.enabled ? "ON" : "OFF"}
                   </button>
-                  {tracks.length > 1 && (
+                  <div className="flex items-center gap-1">
                     <button
                       className="daw-btn px-1 py-0 text-[10px]"
+                      data-danger="true"
+                      data-active={track.kind === "Vocal"}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onRemoveTrack(track.id);
+                        onSetTrackKind(
+                          track.id,
+                          track.kind === "Vocal" ? "Audio" : "Vocal",
+                        );
                       }}
-                      title="Șterge pista"
-                      aria-label={`Șterge pista ${track.name}`}
+                      title={
+                        track.kind === "Vocal"
+                          ? "Mic record armed (click to disarm)"
+                          : "Arm track for mic recording"
+                      }
+                      aria-label={`Arm mic recording on ${track.name}`}
                     >
-                      <X size={10} />
+                      <Circle
+                        size={9}
+                        fill={track.kind === "Vocal" ? "currentColor" : "none"}
+                      />
                     </button>
-                  )}
+                    {tracks.length > 1 && (
+                      <button
+                        className="daw-btn px-1 py-0 text-[10px]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveTrack(track.id);
+                        }}
+                        title="Delete track"
+                        aria-label={`Delete track ${track.name}`}
+                      >
+                        <X size={10} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

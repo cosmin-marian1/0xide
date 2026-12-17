@@ -46,7 +46,7 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Caută o comandă..."
+            placeholder="Search commands..."
             className="daw-input w-full pl-8"
           />
         </div>
@@ -71,7 +71,7 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
             </li>
           ))}
           {filtered.length === 0 && (
-            <li className="py-3 text-center text-[var(--fg-2)]">Nicio comandă găsită</li>
+            <li className="py-3 text-center text-[var(--fg-2)]">No commands found</li>
           )}
         </ul>
       </div>

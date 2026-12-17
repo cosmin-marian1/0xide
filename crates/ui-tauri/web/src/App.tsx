@@ -13,14 +13,11 @@ import { telemetrySnapshot, useMeterFlag, useTelemetry } from "./hooks/useTeleme
 import {
   dbToLinear,
   defaultVocalChainParams,
-  dismissRecovery,
   fetchProjectSnapshot,
   fetchTrackClips,
   isTauriRuntime,
   loadProject,
   openFileDialog,
-  recoveryAvailable,
-  restoreRecovery,
   saveFileDialog,
   saveProject,
   sendCommand,
@@ -119,7 +116,6 @@ export function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(true);
   const [dirty, setDirty] = useState(false);
-  const [hasRecovery, setHasRecovery] = useState(false);
   const autosaveInFlightRef = useRef(false);
   const snapshotRequest = useRef(0);
   const peaksRequest = useRef(0);
@@ -151,9 +147,7 @@ export function App() {
 
   useEffect(() => {
     void syncProject().catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
-    void recoveryAvailable()
-      .then((available) => setHasRecovery(available))
-      .catch(() => {});
+
   }, [syncProject]);
 
   useEffect(() => {
@@ -406,12 +400,12 @@ export function App() {
     () => [
       { id: "play", label: "Play / Stop", shortcut: "Space", run: handlePlayToggle },
       { id: "rec", label: "Start / Stop Record", shortcut: "R", run: handleRecordToggle },
-      { id: "add-track", label: "Adaugă pistă nouă", run: handleAddTrack },
+      { id: "add-track", label: "Add New Track", run: handleAddTrack },
       { id: "undo", label: "Undo", shortcut: "Ctrl+Z", run: () => void dispatch("Undo") },
       { id: "redo", label: "Redo", shortcut: "Ctrl+Shift+Z", run: () => void dispatch("Redo") },
       {
         id: "theme",
-        label: "Schimbă tema (Mov / Portocaliu / Roșu / Smarald / Ocean / Light)",
+        label: "Cycle Theme (Purple / Orange / Dark Red / Emerald / Ocean / Light)",
         run: () =>
           setTheme((t) => {
             const order: AppTheme[] = ["lilac", "amber", "crimson", "emerald", "ocean", "light"];
@@ -420,17 +414,17 @@ export function App() {
       },
       {
         id: "tab-rack",
-        label: "Deschide Rack FX",
+        label: "Open Chain FX",
         run: () => setBottomTab("rack"),
       },
       {
         id: "tab-mixer",
-        label: "Deschide Mixer",
+        label: "Open Mixer",
         run: () => setBottomTab("mixer"),
       },
       {
         id: "toggle-browser",
-        label: browserOpen ? "Ascunde Browserul" : "Arată Browserul",
+        label: browserOpen ? "Hide Browser" : "Show Browser",
         shortcut: "Ctrl+B",
         run: () => setBrowserOpen((v) => !v),
       },
@@ -542,7 +536,7 @@ export function App() {
                 await loadProject(path);
                 setDirty(false);
                 await syncProject();
-                setStatusMsg(`Proiect încărcat: ${path}`);
+                setStatusMsg(`Project loaded: ${path}`);
               } catch (e) {
                 setStatusMsg(e instanceof Error ? e.message : String(e));
               }
@@ -555,7 +549,7 @@ export function App() {
               try {
                 await saveProject(path);
                 setDirty(false);
-                setStatusMsg(`Proiect salvat: ${path}`);
+                setStatusMsg(`Project saved: ${path}`);
               } catch (e) {
                 setStatusMsg(e instanceof Error ? e.message : String(e));
               }
@@ -572,47 +566,6 @@ export function App() {
           }
         }}
       />
-
-      {hasRecovery && (
-        <div
-          className="glass-deep flex h-8 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 text-xs"
-          role="status"
-        >
-          <span className="text-[var(--warn)]">
-            Sesiune recuperabilă găsită în app local data.
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              className="daw-btn py-0.5"
-              data-active="true"
-              onClick={() => {
-                void restoreRecovery()
-                  .then(async () => {
-                    setHasRecovery(false);
-                    setDirty(false);
-                    await syncProject();
-                    setStatusMsg("Sesiune recuperată");
-                  })
-                  .catch((e) =>
-                    setStatusMsg(e instanceof Error ? e.message : String(e)),
-                  );
-              }}
-            >
-              Restore
-            </button>
-            <button
-              className="daw-btn py-0.5"
-              onClick={() => {
-                void dismissRecovery()
-                  .then(() => setHasRecovery(false))
-                  .catch(() => setHasRecovery(false));
-              }}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
 
       <Transport
         bpm={project.bpm}
@@ -674,6 +627,15 @@ export function App() {
                 ),
               }));
               void dispatch({ SetTrackEnabled: [id, enabled] });
+            }}
+            onSetTrackKind={(id, kind) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === id ? { ...t, kind } : t,
+                ),
+              }));
+              void dispatch({ SetTrackKind: [id, kind] });
             }}
             onSeek={(sec) => void dispatch({ Seek: sec }, false)}
             onLoadClip={(trackId, path) =>

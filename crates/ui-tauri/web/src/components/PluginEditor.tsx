@@ -199,7 +199,7 @@ export function PluginEditor({
               checked={band.enabled}
               onChange={(e) => updateBand(selectedBand, { enabled: e.target.checked })}
             />
-            <span className="text-[var(--fg-2)]">Banda B{selectedBand + 1} activă</span>
+            <span className="text-[var(--fg-2)]">Band B{selectedBand + 1} Active</span>
           </label>
         </div>
       );
