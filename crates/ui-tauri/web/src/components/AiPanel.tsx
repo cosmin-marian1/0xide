@@ -70,10 +70,13 @@ function loadMessages(): UiChatMessage[] {
   }
 }
 
-function contextContent(message: UiChatMessage): string {
-  if (message.role !== "assistant" || !message.actions?.length) return message.content;
-  const labels = message.actions.map(chatActionLabel).join("; ");
-  return `${message.content}\n\n[Applied actions: ${labels}]`;
+function historyContent(message: UiChatMessage): string {
+  if (message.role !== "assistant") return message.content;
+  // Do not feed bracketed "Applied actions" summaries back to the model: it
+  // imitates that pattern in replies instead of returning executable actions.
+  return message.content
+    .replace(/\n*\[Applied actions:[^\]]*\]/gi, "")
+    .trim();
 }
 
 export function AiPanel({
@@ -169,7 +172,7 @@ export function AiPanel({
       .slice(-24)
       .map((message) => ({
         role: message.role,
-        content: contextContent(message),
+        content: historyContent(message),
       }));
     setMessages((previous) => [...previous, userMessage]);
     setPrompt("");

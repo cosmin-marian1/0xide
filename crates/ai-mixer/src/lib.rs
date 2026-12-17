@@ -112,7 +112,13 @@ Rules:
 - For questions or advice, return actions: []. For a request to apply a mix or insert plugins, return executable actions in the actions array. A plan or a list of plugin names in reply does not edit the project.
 - Prefer safe, musically sensible values inside the stated ranges. Never invent track ids or clip ids.
 - Briefly summarize what you changed in "reply" and never claim an action that is not present in "actions".
-- Use the conversation history and current project state together; the project state already reflects previously applied actions."#;
+- Never write "[Applied actions: ...]" or similar action summaries inside "reply": the UI renders the actions array itself. If "reply" describes a change, that change MUST be in "actions".
+- Use the conversation history and current project state together; the project state already reflects previously applied actions.
+- Reply in the same language the user writes in."#;
+
+const JSON_RETRY_PROMPT: &str = r#"Return the previous answer as ONE valid JSON object {"reply": "...", "actions": [...]}. Put every project change you described into executable actions using the exact op names and fields from the system prompt (add_plugin, set_plugin_params, remove_plugin, ...). Do not write "[Applied actions: ...]" inside reply. If you described changes, actions must not be empty. Output JSON only."#;
+
+const ACTION_RETRY_PROMPT: &str = r#"Your JSON reply described changes but "actions" is empty, so nothing was applied. Convert the changes you just described into executable action objects using the exact op names and fields from the system prompt. For plugins use add_plugin with track, kind and params (or remove_plugin / set_plugin_params / reorder_plugins as needed) and use the exact plugin kinds from the catalog. Do not write "[Applied actions: ...]" inside reply. Return ONLY the corrected JSON object now."#;
 
 #[derive(Debug, Clone)]
 pub struct AiConfig {
@@ -170,7 +176,15 @@ struct ChatCompletionRequest<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<ResponseFormat>,
     messages: Vec<ChatMessage>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct ResponseFormat {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -360,19 +374,45 @@ impl AiMixer {
             Provider::OpenAiCompatible => None,
             Provider::Ollama => Some(temperature),
         };
-        let body = ChatCompletionRequest {
-            model,
-            temperature,
-            messages,
+        let response_format = match provider {
+            Provider::OpenAiCompatible => Some(ResponseFormat {
+                kind: "json_object",
+            }),
+            Provider::Ollama => None,
         };
-        let mut request = self.client.post(&endpoint).json(&body);
-        if let Some(key) = self.resolve_api_key(api_key) {
-            request = request.bearer_auth(key);
-        }
+        let send_request = |response_format: Option<ResponseFormat>| {
+            let body = ChatCompletionRequest {
+                model,
+                temperature,
+                response_format,
+                messages: messages.clone(),
+            };
+            let mut request = self.client.post(&endpoint).json(&body);
+            if let Some(key) = self.resolve_api_key(api_key) {
+                request = request.bearer_auth(key);
+            }
+            request.send()
+        };
 
-        let response = request
-            .send()
+        let mut response = send_request(response_format)
             .map_err(|err| AiError::Http(err.to_string()))?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().unwrap_or_default();
+            let lower = text.to_ascii_lowercase();
+            let unsupported_format = response_format.is_some()
+                && matches!(status.as_u16(), 400 | 404 | 422)
+                && (lower.contains("response_format")
+                    || lower.contains("json_object")
+                    || lower.contains("unsupported"));
+            if unsupported_format {
+                response = send_request(None)
+                    .map_err(|err| AiError::Http(err.to_string()))?;
+            } else {
+                return Err(AiError::Http(format!("status {status}: {text}")));
+            }
+        }
 
         if !response.status().is_success() {
             let status = response.status();
@@ -471,19 +511,23 @@ impl AiMixer {
                 messages,
             )
         };
-        let raw_content = reply(messages.clone())?;
-        let parsed = match Self::parse_chat_json(&raw_content) {
+        let mut last_raw = reply(messages.clone())?;
+        let mut parsed = match Self::parse_chat_json(&last_raw) {
             Ok(response) => response,
             Err(AiError::ParseJson(_)) => {
-                messages.push(ChatMessage::new("assistant", raw_content));
-                messages.push(ChatMessage::new(
-                    "user",
-                    "Return the previous answer as the required JSON object. If I asked you to apply changes, include the executable actions for those changes.",
-                ));
-                Self::parse_chat_json(&reply(messages)?)?
+                messages.push(ChatMessage::new("assistant", last_raw.clone()));
+                messages.push(ChatMessage::new("user", JSON_RETRY_PROMPT));
+                last_raw = reply(messages.clone())?;
+                Self::parse_chat_json(&last_raw)?
             }
             Err(err) => return Err(err),
         };
+        if parsed.actions.is_empty() && reply_claims_applied_actions(&parsed.reply) {
+            messages.push(ChatMessage::new("assistant", last_raw));
+            messages.push(ChatMessage::new("user", ACTION_RETRY_PROMPT));
+            parsed = Self::parse_chat_json(&reply(messages)?)?;
+        }
+        parsed.reply = strip_inline_applied_actions(&parsed.reply);
         let (actions, rejected) = Self::validate_chat_actions(parsed.actions, &req.project);
         Ok(AiChatResponse {
             reply: parsed.reply,
@@ -993,6 +1037,33 @@ fn build_chat_completions_url(base_url: &str) -> String {
     }
 }
 
+fn reply_claims_applied_actions(reply: &str) -> bool {
+    let lower = reply.to_ascii_lowercase();
+    lower.contains("applied actions")
+        || lower.contains("acțiuni aplicate")
+        || lower.contains("actiuni aplicate")
+}
+
+fn strip_inline_applied_actions(reply: &str) -> String {
+    let mut out = String::with_capacity(reply.len());
+    let mut rest = reply;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(start) = lower.find("[applied actions:") else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(end) = after.find(']') {
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
 fn extract_json_object(raw: &str) -> Option<&str> {
     let start = raw.find('{')?;
     let end = raw.rfind('}')?;
@@ -1212,7 +1283,7 @@ mod tests {
         assert!(a.rejected.is_empty());
     }
 
-    fn chat_project() -> ProjectContext {
+    pub(super) fn chat_project() -> ProjectContext {
         ProjectContext {
             bpm: 128.0,
             tracks: vec![
@@ -1540,6 +1611,7 @@ mod tests {
         assert!(body.contains("Current 0xide project state"));
         assert!(body.contains("AI SKILLS LIBRARY"));
         assert!(body.contains("SKILL: mixing-workflow"));
+        assert!(body.contains("\"response_format\":{\"type\":\"json_object\"}"));
         assert!(body.contains("Beat"));
         assert!(
             !body.contains("\"temperature\""),
@@ -1897,6 +1969,100 @@ pub fn validate_plugin_params(kind: u16, params: &[f32]) -> Result<Vec<f32>, Str
 }
 
 #[cfg(test)]
+mod chat_recovery_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use shared::AiChatMessage;
+
+    use super::*;
+    use crate::tests::chat_project;
+
+    #[test]
+    fn reply_claiming_applied_actions_without_actions_is_retried_and_cleaned() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let contents = [
+                r#"{"reply":"Done.\n\n[Applied actions: added DeBess on track 1]","actions":[]}"#,
+                r#"{"reply":"Am adăugat DeBess.","actions":[{"op":"add_plugin","track":1,"kind":104}]}"#,
+            ];
+            for content in contents {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let read = stream.read(&mut buffer).expect("read request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some(header_end) = text.find("\r\n\r\n") {
+                        let headers = &text[..header_end];
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= header_end + 4 + content_length {
+                            break;
+                        }
+                    }
+                }
+                let body = serde_json::json!({
+                    "choices": [{"message": {"content": content}}]
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream
+                    .write_all(response.as_bytes())
+                    .expect("write response");
+            }
+        });
+        let mixer = AiMixer::new(AiConfig::default());
+        let req = AiChatRequest {
+            provider: Provider::OpenAiCompatible,
+            base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+            api_key: Some("test-key".into()),
+            model: "deepseek".into(),
+            messages: vec![AiChatMessage {
+                role: ChatRole::User,
+                content: "adauga DeBess pe vocal".into(),
+            }],
+            project: chat_project(),
+        };
+        let response = mixer.chat(&req).expect("mock chat should recover actions");
+        handle.join().expect("server thread");
+        assert_eq!(response.reply, "Am adăugat DeBess.");
+        assert_eq!(response.actions.len(), 1);
+        assert!(matches!(
+            response.actions[0],
+            ChatAction::AddPlugin { track: TrackId(1), .. }
+        ));
+        assert!(response.rejected.is_empty());
+    }
+
+    #[test]
+    fn strips_fake_applied_actions_markers() {
+        assert!(reply_claims_applied_actions("x [Applied actions: a]"));
+        assert_eq!(
+            strip_inline_applied_actions("Salut.\n\n[Applied actions: x; y]\n"),
+            "Salut."
+        );
+        assert_eq!(strip_inline_applied_actions("Text normal."), "Text normal.");
+    }
+}
+
+#[cfg(test)]
 mod plugin_suite_ai_tests {
     use super::*;
 
@@ -2033,6 +2199,16 @@ mod plugin_suite_ai_tests {
         }
         // Keep project mutable check unused warning away in future changes.
         project.bpm = 120.0;
+    }
+
+    #[test]
+    fn strips_fake_applied_actions_markers() {
+        assert!(reply_claims_applied_actions("x [Applied actions: a]"));
+        assert_eq!(
+            strip_inline_applied_actions("Salut.\n\n[Applied actions: x; y]\n"),
+            "Salut."
+        );
+        assert_eq!(strip_inline_applied_actions("Text normal."), "Text normal.");
     }
 
     #[test]
