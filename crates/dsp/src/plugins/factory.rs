@@ -4,8 +4,11 @@
 //! represented by a transparent placeholder so engine, persistence, UI and AI
 //! integration can be developed and tested independently.
 
-use shared::plugins::{clamp_params, default_params, descriptor};
+use shared::plugins::{
+    clamp_params, default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT,
+};
 
+use super::pitch::PitchCorrectPlugin;
 use super::{DspPlugin, PluginMeter};
 
 struct PlaceholderPlugin {
@@ -62,7 +65,12 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
     // Real DSP implementations are added per plugin task (P01..P20). The
     // fallback keeps the engine/UI/AI integration runnable with every catalog
     // kind while those ports are in progress.
-    Ok(Box::new(PlaceholderPlugin::new(clamped)))
+    let mut plugin: Box<dyn DspPlugin> = match kind {
+        PLUGIN_KIND_PITCH_CORRECT => Box::new(PitchCorrectPlugin::new(48_000.0)),
+        _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
+    };
+    plugin.set_params(&clamped);
+    Ok(plugin)
 }
 
 #[cfg(test)]
