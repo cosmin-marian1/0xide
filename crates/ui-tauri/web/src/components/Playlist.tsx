@@ -103,6 +103,7 @@ export function Playlist({
   const timelineWidth = totalSecs * pxPerSec;
   const beatSec = 60 / Math.max(40, bpm);
   const barCount = Math.ceil(totalSecs / (beatSec * 4));
+  const hasAnyClips = tracks.some((t) => t.clips.length > 0);
 
   return (
     <section className="glass-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
@@ -363,6 +364,12 @@ export function Playlist({
             className="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-[var(--acc)]"
             style={{ left: playheadSec * pxPerSec }}
           />
+
+          {!hasAnyClips && (
+            <div className="pointer-events-none sticky left-0 flex items-center justify-center py-8 text-xs text-[var(--fg-muted)]">
+              Importă un WAV/MP3 din Browser, trage un fișier pe o pistă sau apasă R pentru înregistrare.
+            </div>
+          )}
         </div>
       </div>
     </section>

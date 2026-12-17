@@ -1,14 +1,15 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg: #0b0910;
-  --glass: rgba(22, 18, 34, 0.90);
-  --glass-deep: rgba(14, 11, 23, 0.94);
+  --glass: rgba(20, 16, 31, 0.92);
+  --glass-deep: rgba(13, 10, 21, 0.95);
   --glass-hover: rgba(34, 28, 52, 0.92);
-  --edge: rgba(82, 67, 118, 0.85);
-  --lens-rim: rgba(201, 167, 255, 0.33);
+  --edge: rgba(148, 128, 198, 0.22);
+  --lens-rim: rgba(201, 167, 255, 0.18);
   --acc: #c9a7ff;
-  --acc-soft: rgba(201, 167, 255, 0.16);
+  --acc-soft: rgba(201, 167, 255, 0.14);
   --acc-strong: #b488ff;
   --fg: #f5f3fa;
   --fg-2: #b4acc8;
@@ -17,19 +18,20 @@
   --warn: #fbbf24;
   --negative: #fb7185;
   --radius-sm: 4px;
-  --radius-md: 8px;
+  --radius-md: 6px;
   --anim: 140ms cubic-bezier(0.2, 0, 0, 1);
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f4f1f9;
-  --glass: rgba(255, 255, 255, 0.78);
-  --glass-deep: rgba(255, 255, 255, 0.45);
-  --glass-hover: rgba(240, 234, 252, 0.88);
-  --edge: rgba(122, 63, 242, 0.32);
-  --lens-rim: rgba(122, 63, 242, 0.32);
+  --glass: rgba(255, 255, 255, 0.84);
+  --glass-deep: rgba(244, 240, 252, 0.72);
+  --glass-hover: rgba(235, 228, 250, 0.92);
+  --edge: rgba(109, 40, 217, 0.18);
+  --lens-rim: rgba(109, 40, 217, 0.14);
   --acc: #6d28d9;
   --acc-soft: rgba(109, 40, 217, 0.12);
   --acc-strong: #5b21b6;
@@ -67,7 +69,7 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Liquid Glass surface: backdrop-blur + 1px inset rim + top specular hairline */
+/* Liquid Glass surface: subtle backdrop-blur + hairline rim + top specular */
 .glass-panel {
   background: var(--glass);
   backdrop-filter: blur(14px);
@@ -122,7 +124,7 @@ body,
 }
 
 .daw-input {
-  background: var(--glass-deep);
+  background-color: var(--glass-deep);
   border: 1px solid var(--edge);
   border-radius: var(--radius-sm);
   color: var(--fg);
@@ -132,18 +134,83 @@ body,
   transition: border-color var(--anim);
 }
 
+.daw-input::placeholder {
+  color: var(--fg-muted);
+}
+
 .daw-input:focus {
   border-color: var(--acc);
+}
+
+/* WebKitGTK-safe select styling (prevents white-on-white native selects) */
+select.daw-input {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--glass-deep);
+  color: var(--fg);
+  padding-right: 24px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4acc8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  cursor: pointer;
+}
+
+select.daw-input option {
+  background-color: #141022;
+  color: #f5f3fa;
+}
+
+[data-theme="light"] select.daw-input option {
+  background-color: #ffffff;
+  color: #181124;
+}
+
+/* Hide clunky WebKit number spinners */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Custom WebKitGTK-safe range sliders */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  height: 16px;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--edge);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -3.5px;
+  border-radius: 999px;
+  background: var(--acc);
+  border: 1.5px solid var(--bg);
+  box-shadow: 0 0 0 1px var(--acc);
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  background: var(--acc-strong);
 }
 
 :focus-visible {
   outline: 2px solid var(--acc);
   outline-offset: 1px;
-}
-
-input[type="range"] {
-  accent-color: var(--acc);
-  cursor: pointer;
 }
 
 /* Scrollbar styling */

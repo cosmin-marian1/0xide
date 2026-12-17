@@ -49,7 +49,7 @@ export function AsciiCanvas({
 
       const dpr = window.devicePixelRatio || 1;
       const width = canvas.clientWidth || 640;
-      const height = canvas.clientHeight || 156;
+      const height = canvas.clientHeight || 120;
       if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
@@ -86,28 +86,28 @@ export function AsciiCanvas({
       ctx.fillStyle = bgDeep;
       ctx.fillRect(0, 0, width, height);
 
-      ctx.font = '12px "IBM Plex Mono", ui-monospace, monospace';
+      ctx.font = '11px "IBM Plex Mono", ui-monospace, monospace';
       ctx.textBaseline = "top";
-      const charW = ctx.measureText("M").width || 7.2;
-      const lineH = 14;
+      const charW = ctx.measureText("M").width || 6.6;
+      const lineH = 11.5;
 
-      const planet = renderPlanetGrid(stateRef.current, input, 44, 9);
-      const planetW = 44 * charW + 16;
-      const specCols = Math.max(16, Math.floor((width - planetW - 20) / charW));
-      const specLines = renderSpectrumGrid(stateRef.current, input, specCols, 8);
+      const planet = renderPlanetGrid(stateRef.current, input, 44, 8);
+      const planetW = 44 * charW + 14;
+      const specCols = Math.max(16, Math.floor((width - planetW - 16) / charW));
+      const specLines = renderSpectrumGrid(stateRef.current, input, specCols, 7);
 
       ctx.fillStyle = m.is_recording ? hot : ai ? pos : acc;
       planet.forEach((line, i) => {
-        ctx.fillText(line, 10, 8 + i * lineH);
+        ctx.fillText(line, 10, 6 + i * lineH);
       });
 
       ctx.fillStyle = m.is_recording ? hot : acc;
       specLines.forEach((line, i) => {
-        ctx.fillText(line, planetW, 20 + i * lineH);
+        ctx.fillText(line, planetW, 14 + i * lineH);
       });
 
       ctx.fillStyle = fg2;
-      ctx.fillText(renderReadout(stateRef.current, input), 10, height - 18);
+      ctx.fillText(renderReadout(stateRef.current, input), 10, height - 15);
 
       if (!reducedMotion) {
         raf = window.requestAnimationFrame(draw);
@@ -119,7 +119,7 @@ export function AsciiCanvas({
   }, []);
 
   return (
-    <div className="glass-deep relative h-[156px] w-full shrink-0 overflow-hidden rounded-md">
+    <div className="glass-deep relative h-[120px] w-full shrink-0 overflow-hidden rounded-md">
       <canvas
         ref={canvasRef}
         className="block h-full w-full"

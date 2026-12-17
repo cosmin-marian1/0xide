@@ -357,6 +357,16 @@ export async function openFileDialog(
   return Array.isArray(res) ? (res[0] ?? null) : res;
 }
 
+export async function openFolderDialog(title: string): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return window.prompt(title, ".");
+  }
+  const res = await invoke<string | string[] | null>("plugin:dialog|open", {
+    options: { title, multiple: false, directory: true },
+  });
+  return Array.isArray(res) ? (res[0] ?? null) : res;
+}
+
 export async function saveFileDialog(
   title: string,
   defaultPath: string,

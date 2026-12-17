@@ -1,7 +1,9 @@
-import { FileAudio, FolderOpen, Play, Search, Square } from "lucide-react";
+import { FileAudio, FolderOpen, Play, Search, Square, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listAudioFiles,
+  openFileDialog,
+  openFolderDialog,
   previewAudio,
   type AudioFileEntry,
   type TrackId,
@@ -55,6 +57,22 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
     void loadDir(directory);
   }, [directory, loadDir]);
 
+  const handleImportAudio = async () => {
+    const path = await openFileDialog("Import Audio (WAV/MP3)", [
+      { name: "Audio", extensions: ["wav", "mp3"] },
+    ]);
+    if (path) {
+      onLoadClip(selectedTrackId, path);
+    }
+  };
+
+  const handleChooseFolder = async () => {
+    const dir = await openFolderDialog("Alege folder cu fișiere audio");
+    if (dir) {
+      setDirectory(dir);
+    }
+  };
+
   const handlePreview = async (path: string) => {
     if (previewing === path) {
       stopPreview();
@@ -92,6 +110,16 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
         <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
       </div>
 
+      <button
+        className="daw-btn w-full py-1.5"
+        data-active="true"
+        onClick={() => void handleImportAudio()}
+        title="Importă WAV sau MP3 pe pista selectată"
+      >
+        <Upload size={13} />
+        Import Audio...
+      </button>
+
       <div className="flex gap-1">
         <input
           type="text"
@@ -103,24 +131,21 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
         />
         <button
           className="daw-btn px-1.5"
-          onClick={() => void loadDir(directory)}
-          title="Reîncarcă directorul"
+          onClick={() => void handleChooseFolder()}
+          title="Alege folder audio"
         >
           <FolderOpen size={12} />
         </button>
       </div>
 
-      <div className="relative">
-        <Search
-          size={13}
-          className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--fg-2)]"
-        />
+      <div className="daw-input flex items-center gap-1.5 py-1">
+        <Search size={12} className="shrink-0 text-[var(--fg-muted)]" />
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Caută sample..."
-          className="daw-input w-full pl-7"
+          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--fg)] outline-none placeholder:text-[var(--fg-muted)]"
           aria-label="Caută în browser"
         />
       </div>
@@ -172,7 +197,15 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
             );
           })}
         {!loading && filtered.length === 0 && (
-          <li className="py-4 text-center text-[var(--fg-2)]">Niciun fișier găsit</li>
+          <li className="flex flex-col items-center gap-2 py-6 text-center text-[11px] text-[var(--fg-2)]">
+            <span>Niciun fișier WAV/MP3 în acest folder.</span>
+            <button
+              className="daw-btn text-[11px]"
+              onClick={() => void handleChooseFolder()}
+            >
+              Alege folder...
+            </button>
+          </li>
         )}
       </ul>
     </aside>
