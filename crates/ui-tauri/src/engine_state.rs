@@ -11,9 +11,14 @@ use tokio::sync::oneshot;
 
 type Job = Box<dyn FnOnce(&mut AudioState) + Send>;
 
+struct Subscription {
+    channel: Channel<Value>,
+    awaiting_ack: bool,
+}
+
 pub struct AudioState {
     pub engine: Engine,
-    channels: HashMap<u32, Channel<Value>>,
+    channels: HashMap<u32, Subscription>,
     next_id: u32,
 }
 
@@ -21,8 +26,20 @@ impl AudioState {
     pub fn subscribe(&mut self, channel: Channel<Value>) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.channels.insert(id, channel);
+        self.channels.insert(
+            id,
+            Subscription {
+                channel,
+                awaiting_ack: false,
+            },
+        );
         id
+    }
+
+    pub fn acknowledge(&mut self, id: u32) {
+        if let Some(subscription) = self.channels.get_mut(&id) {
+            subscription.awaiting_ack = false;
+        }
     }
 
     pub fn unsubscribe(&mut self, id: u32) {
@@ -44,7 +61,11 @@ impl AudioState {
     }
 
     fn emit(&mut self) {
-        if self.channels.is_empty() {
+        if self
+            .channels
+            .values()
+            .all(|subscription| subscription.awaiting_ack)
+        {
             return;
         }
         let frame = json!({
@@ -52,8 +73,13 @@ impl AudioState {
             "spectrum": self.engine.live_spectrum().as_slice(),
             "waveform": self.waveform(),
         });
-        self.channels
-            .retain(|_, channel| channel.send(frame.clone()).is_ok());
+        self.channels.retain(|_, subscription| {
+            if subscription.awaiting_ack {
+                return true;
+            }
+            subscription.awaiting_ack = true;
+            subscription.channel.send(frame.clone()).is_ok()
+        });
     }
 }
 

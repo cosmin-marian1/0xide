@@ -111,11 +111,9 @@ pub async fn analyze_track(
     track: TrackId,
 ) -> Result<AudioAnalysisReport, String> {
     let (sample_rate, samples) = analysis_input(state, track).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        dsp::Analyzer::new(sample_rate).analyze(&samples)
-    })
-    .await
-    .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || dsp::Analyzer::new(sample_rate).analyze(&samples))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -137,6 +135,11 @@ pub async fn subscribe_telemetry(
     channel: Channel<Value>,
 ) -> Result<u32, String> {
     state.run(move |audio| audio.subscribe(channel)).await
+}
+
+#[tauri::command]
+pub async fn acknowledge_telemetry(state: State<'_, EngineState>, id: u32) -> Result<(), String> {
+    state.run(move |audio| audio.acknowledge(id)).await
 }
 
 #[tauri::command]
