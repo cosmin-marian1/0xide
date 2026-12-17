@@ -9,5 +9,7 @@ dsp = { path = "../dsp" }
 hound = "3.5"
 rtrb = "0.3"
 shared = { path = "../shared" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 triple_buffer = "8"

@@ -1,4 +1,5 @@
 mod graph;
+mod persistence;
 mod wav;
 
 use std::sync::{
@@ -295,7 +296,10 @@ impl Engine {
                 })
             });
             if tracks.iter().any(Option::is_some) {
-                self.update(Control::RestoreTracks(tracks))?;
+                self.update(Control::RestoreTracks {
+                    tracks,
+                    reset_transport: false,
+                })?;
             }
         }
         let mut next = next;
