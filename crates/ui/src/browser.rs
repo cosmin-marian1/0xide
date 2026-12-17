@@ -110,7 +110,7 @@ impl FileBrowser {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .small_button("✕")
+                    .small_button(egui_phosphor::regular::X)
                     .on_hover_text("Închide Project Files")
                     .clicked()
                 {
@@ -131,7 +131,7 @@ impl FileBrowser {
                     self.show_new_folder = !self.show_new_folder;
                 }
                 if ui
-                    .small_button("↻")
+                    .small_button(egui_phosphor::regular::ARROW_CLOCKWISE)
                     .on_hover_text("Reîncarcă directorul")
                     .clicked()
                 {
@@ -227,9 +227,9 @@ impl FileBrowser {
                     }
                     shown += 1;
                     let label = if entry.is_dir {
-                        format!("▸ {}/", entry.name)
+                        format!("{} {}/", egui_phosphor::regular::FOLDER, entry.name)
                     } else {
-                        format!("♪ {}", entry.name)
+                        format!("{} {}", egui_phosphor::regular::MUSIC_NOTE, entry.name)
                     };
                     let color = if entry.is_dir {
                         theme::TEXT_SECONDARY

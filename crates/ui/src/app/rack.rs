@@ -28,7 +28,10 @@ impl OxideApp {
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("▼ Hide").clicked() {
+                if ui
+                .small_button(format!("{} Hide", egui_phosphor::regular::CARET_DOWN))
+                .clicked()
+            {
                     self.rack_open = false;
                 }
                 if self.bottom_mode == BottomMode::Chain {
@@ -97,7 +100,7 @@ impl OxideApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-                    let sel_tid = TrackId(sel_idx as u32);
+                    let sel_tid = self.track_id_at(sel_idx);
                     let chain_order = self.tracks[sel_idx].chain_order;
                     for (idx, dev) in chain_order.into_iter().enumerate() {
                         let selected = self.selected_device == (sel_tid, dev);
@@ -119,7 +122,11 @@ impl OxideApp {
                             ));
                         frame.show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                if dev.is_reorderable() && idx > 0 && ui.small_button("‹").clicked()
+                                if dev.is_reorderable()
+                                    && idx > 0
+                                    && ui
+                                        .small_button(egui_phosphor::regular::CARET_LEFT)
+                                        .clicked()
                                 {
                                     swap = Some((idx, idx - 1));
                                 }
@@ -134,7 +141,7 @@ impl OxideApp {
                                     self.selected_device = (sel_tid, dev);
                                 }
                                 if ui
-                                    .small_button("↗")
+                                    .small_button(egui_phosphor::regular::ARROW_UP_RIGHT)
                                     .on_hover_text("Deschide plugin în fereastră pop-up")
                                     .clicked()
                                 {
@@ -142,7 +149,9 @@ impl OxideApp {
                                 }
                                 if dev.is_reorderable()
                                     && idx + 1 < chain_order.len()
-                                    && ui.small_button("›").clicked()
+                                    && ui
+                                        .small_button(egui_phosphor::regular::CARET_RIGHT)
+                                        .clicked()
                                 {
                                     swap = Some((idx, idx + 1));
                                 }
@@ -174,8 +183,9 @@ impl OxideApp {
             self.tracks[sel_idx].chain_order.swap(a, b);
             let order = self.tracks[sel_idx].chain_order;
             let order_ids = order.map(|d| d.mask_index() as u8);
+            let sel_tid = self.track_id_at(sel_idx);
             self.send_engine(
-                EngineCommand::SetTrackOrder(TrackId(sel_idx as u32), order_ids),
+                EngineCommand::SetTrackOrder(sel_tid, order_ids),
                 Some(format!(
                     "Ordine lanț: {}",
                     order.map(ChainDevice::label).join(" → ")
@@ -187,7 +197,7 @@ impl OxideApp {
 
         // Focused single-device editor (per-track params)
         let sel_idx = self.selected_track.min(self.tracks.len().saturating_sub(1));
-        let sel_tid = TrackId(sel_idx as u32);
+        let sel_tid = self.track_id_at(sel_idx);
         let dev = if self.selected_device.0 == sel_tid {
             self.selected_device.1
         } else {
@@ -213,11 +223,11 @@ impl OxideApp {
         let mut to_close = Vec::new();
         let mut changed_tracks = Vec::new();
         for (tid, dev) in open_list {
-            let track_idx = tid.0 as usize;
-            let Some(track_name) = self.tracks.get(track_idx).map(|t| t.name.clone()) else {
+            let Some(track_idx) = self.tracks.iter().position(|t| t.engine_id == tid) else {
                 to_close.push((tid, dev));
                 continue;
             };
+            let track_name = self.tracks[track_idx].name.clone();
             let mut open = true;
             let mut changed = false;
             egui::Window::new(format!("{track_name} — {}", dev.label()))

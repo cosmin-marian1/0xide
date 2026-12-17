@@ -112,7 +112,10 @@ impl eframe::App for OxideApp {
                     if meters.recording_truncated {
                         ui.separator();
                         ui.label(
-                            RichText::new("⚠ Recording truncated (buffer plin)")
+                            RichText::new(format!(
+                                "{} Recording truncated (buffer plin)",
+                                egui_phosphor::regular::WARNING
+                            ))
                                 .small()
                                 .strong()
                                 .color(theme::METER_HOT),
@@ -120,7 +123,13 @@ impl eframe::App for OxideApp {
                     }
                     if !self.rack_open {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("▲ Show Rack / Mixer").clicked() {
+                            if ui
+                            .small_button(format!(
+                                "{} Show Rack / Mixer",
+                                egui_phosphor::regular::CARET_UP
+                            ))
+                            .clicked()
+                        {
                                 self.rack_open = true;
                             }
                         });
@@ -657,5 +666,84 @@ mod tests {
         let new_scroll = super::playlist::zoom_scroll_offset(old_zoom, new_zoom, old_scroll, cursor_rel_x);
         // At new_zoom = 2.0 (96 px/s), t = 5.0s is at 480 px; 480 - 144 = 336 px
         assert!((new_scroll - 336.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn track_meter_peaks_matches_non_contiguous_track_id() {
+        let mut meters = MeterSnapshot {
+            track_count: 2,
+            ..Default::default()
+        };
+        meters.tracks[0] = shared::TrackMeter {
+            id: TrackId(0),
+            peak_l: 0.1,
+            peak_r: 0.2,
+            ..Default::default()
+        };
+        meters.tracks[1] = shared::TrackMeter {
+            id: TrackId(5),
+            peak_l: 0.75,
+            peak_r: 0.85,
+            ..Default::default()
+        };
+        let (l, r) = super::mixer::track_meter_peaks(meters, TrackId(5));
+        assert!((l - 0.75).abs() < 1e-5);
+        assert!((r - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn add_audio_track_uses_max_engine_id_plus_one_after_gap() {
+        let mut app = OxideApp::new(Box::new(MockEngineBridge::default()));
+        app.tracks[1].engine_id = TrackId(5);
+        let new_tid = app.add_audio_track().expect("track added");
+        assert_eq!(new_tid, TrackId(6));
+        assert_eq!(app.tracks.last().unwrap().engine_id, TrackId(6));
+    }
+
+    #[test]
+    fn plugin_popup_resolves_non_contiguous_track_id() {
+        let mut app = OxideApp::new(Box::new(MockEngineBridge::default()));
+        app.tracks[1].engine_id = TrackId(5);
+        app.open_plugin_popup(TrackId(5), ChainDevice::Eq);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_plugin_popups(ctx);
+        });
+        assert!(
+            app.open_plugin_windows
+                .contains(&(TrackId(5), ChainDevice::Eq)),
+            "popup for TrackId(5) must remain open"
+        );
+    }
+
+    #[test]
+    fn push_track_params_does_not_send_legacy_update_vocal_params() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingBridge(Arc<Mutex<Vec<EngineCommand>>>);
+        impl EngineBridge for RecordingBridge {
+            fn send(&mut self, command: EngineCommand) -> Result<(), String> {
+                self.0.lock().unwrap().push(command);
+                Ok(())
+            }
+            fn meters(&mut self) -> MeterSnapshot {
+                MeterSnapshot::default()
+            }
+            fn live_waveform(&mut self) -> Option<shared::WaveformPeaks> {
+                None
+            }
+            fn analysis_input(&mut self, _track: TrackId) -> Result<(u32, Vec<f32>), String> {
+                Err("none".to_owned())
+            }
+        }
+
+        let cmds = Arc::new(Mutex::new(Vec::new()));
+        let mut app = OxideApp::new(Box::new(RecordingBridge(Arc::clone(&cmds))));
+        cmds.lock().unwrap().clear();
+
+        app.push_track_params(1);
+        let recorded = cmds.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(matches!(recorded[0], EngineCommand::SetTrackParams(TrackId(1), _)));
     }
 }

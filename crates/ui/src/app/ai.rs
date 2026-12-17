@@ -105,7 +105,7 @@ impl OxideApp {
                     .color(theme::ACCENT_LILAC),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("✕").clicked() {
+                if ui.small_button(egui_phosphor::regular::X).clicked() {
                     self.ai_drawer_open = false;
                 }
             });

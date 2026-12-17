@@ -16,7 +16,7 @@ impl OxideApp {
                 ui.horizontal(|ui| {
                     for idx in 0..count {
                         let is_selected = self.selected_track == idx;
-                        let (peak_l, peak_r) = track_meter_peaks(meters, idx);
+                        let (peak_l, peak_r) = track_meter_peaks(meters, self.track_id_at(idx));
                         let track = &mut self.tracks[idx];
                         Frame::new()
                             .fill(if is_selected {
@@ -134,21 +134,19 @@ impl OxideApp {
                                                 && ui.button(dev.label()).clicked()
                                             {
                                                 self.tracks[sel_idx].active_plugins.push(dev);
+                                                let sel_tid = self.track_id_at(sel_idx);
                                                 let mut mask = [false; 7];
                                                 for d in &self.tracks[sel_idx].active_plugins {
                                                     mask[d.mask_index()] = true;
                                                 }
                                                 self.send_engine(
                                                     EngineCommand::SetTrackDeviceEnabled(
-                                                        TrackId(sel_idx as u32),
+                                                        sel_tid,
                                                         mask,
                                                     ),
                                                     None,
                                                 );
-                                                self.open_plugin_popup(
-                                                    TrackId(sel_idx as u32),
-                                                    dev,
-                                                );
+                                                self.open_plugin_popup(sel_tid, dev);
                                                 ui.close_menu();
                                             }
                                         }
@@ -158,7 +156,7 @@ impl OxideApp {
                                 let mut remove_idx = None;
                                 let sel_idx =
                                     self.selected_track.min(self.tracks.len().saturating_sub(1));
-                                let sel_tid = TrackId(sel_idx as u32);
+                                let sel_tid = self.track_id_at(sel_idx);
                                 let plugins = self.tracks[sel_idx].active_plugins.clone();
                                 egui::ScrollArea::vertical()
                                     .id_salt("mixer_plugin_slots")
@@ -189,7 +187,7 @@ impl OxideApp {
                                                     self.open_plugin_popup(sel_tid, dev);
                                                 }
                                                 if ui
-                                                    .small_button("✕")
+                                                    .small_button(egui_phosphor::regular::X)
                                                     .on_hover_text("Scoate plugin din slot")
                                                     .clicked()
                                                 {
@@ -207,10 +205,7 @@ impl OxideApp {
                                         mask[d.mask_index()] = true;
                                     }
                                     self.send_engine(
-                                        EngineCommand::SetTrackDeviceEnabled(
-                                            TrackId(sel_idx as u32),
-                                            mask,
-                                        ),
+                                        EngineCommand::SetTrackDeviceEnabled(sel_tid, mask),
                                         None,
                                     );
                                 }
@@ -228,13 +223,12 @@ impl OxideApp {
 
 }
 
-pub(super) fn track_meter_peaks(meters: MeterSnapshot, idx: usize) -> (f32, f32) {
-    let tid = TrackId(idx as u32);
+pub(super) fn track_meter_peaks(meters: MeterSnapshot, tid: TrackId) -> (f32, f32) {
     let count = (meters.track_count as usize).min(meters.tracks.len());
     if let Some(tm) = meters.tracks[..count].iter().find(|tm| tm.id == tid) {
         return (tm.peak_l, tm.peak_r);
     }
-    match idx {
+    match tid.0 {
         0 => (meters.beat_peak_l, meters.beat_peak_r),
         1 => (meters.vocal_peak_l, meters.vocal_peak_r),
         _ => (0.0, 0.0),

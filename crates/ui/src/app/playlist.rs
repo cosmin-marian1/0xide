@@ -163,7 +163,11 @@ impl OxideApp {
                     .size(14.0)
                     .color(theme::TEXT_PRIMARY),
             );
-            let arrow = if self.sidebar_open { "◀ Files" } else { "▶ Files" };
+            let arrow = if self.sidebar_open {
+                format!("{} Files", egui_phosphor::regular::CARET_LEFT)
+            } else {
+                format!("{} Files", egui_phosphor::regular::CARET_RIGHT)
+            };
             if ui
                 .small_button(arrow)
                 .on_hover_text("Deschide/închide Project Files")
@@ -211,7 +215,11 @@ impl OxideApp {
                 .clip_selection
                 .is_some_and(|(_, a, b)| b - a > 0.01);
             if ui
-                .add_enabled(has_sel, egui::Button::new("✂ Cut Sel").small())
+                .add_enabled(
+                    has_sel,
+                    egui::Button::new(format!("{} Cut Sel", egui_phosphor::regular::SCISSORS))
+                        .small(),
+                )
                 .on_hover_text("Taie selecția curentă din clip (Delete)")
                 .clicked()
             {
@@ -224,14 +232,21 @@ impl OxideApp {
                 })
             });
             if ui
-                .add_enabled(can_split, egui::Button::new("✂ Split").small())
+                .add_enabled(
+                    can_split,
+                    egui::Button::new(format!("{} Split", egui_phosphor::regular::SCISSORS))
+                        .small(),
+                )
                 .on_hover_text("Împarte clipul la linia verde (playhead) în 2 bucăți")
                 .clicked()
             {
                 self.split_clip_at_playhead(meters.playhead_sec);
             }
             if ui
-                .add_enabled(has_sel, egui::Button::new("◫ Trim Sel").small())
+                .add_enabled(
+                    has_sel,
+                    egui::Button::new(format!("{} Trim Sel", egui_phosphor::regular::CROP)).small(),
+                )
                 .on_hover_text("Păstrează doar selecția curentă (trim)")
                 .clicked()
             {
@@ -241,7 +256,10 @@ impl OxideApp {
                 !t.clips.is_empty() || !t.waveform.is_empty() || t.clip_path.is_some()
             });
             if ui
-                .add_enabled(has_clip, egui::Button::new("✕ Clear").small())
+                .add_enabled(
+                    has_clip,
+                    egui::Button::new(format!("{} Clear", egui_phosphor::regular::X)).small(),
+                )
                 .on_hover_text("Șterge clipul de pe track-ul selectat")
                 .clicked()
             {
@@ -295,7 +313,8 @@ impl OxideApp {
                         ui.set_max_width(TRACK_HEADER_W);
                         for idx in 0..track_count {
                             let is_selected = self.selected_track == idx;
-                            let (peak_l, peak_r) = track_meter_peaks(meters, idx);
+                            let (peak_l, peak_r) =
+                                track_meter_peaks(meters, self.track_id_at(idx));
                             let track = &mut self.tracks[idx];
                             let row_fill = if is_selected {
                                 Color32::from_rgba_premultiplied(0x28, 0x20, 0x3D, 0xEC)
@@ -318,7 +337,11 @@ impl OxideApp {
                                         Vec2::new(TRACK_HEADER_W - 14.0, 44.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
-                                            let en_label = if track.enabled { "●" } else { "○" };
+                                            let en_label = if track.enabled {
+                                                egui_phosphor::regular::RECORD
+                                            } else {
+                                                egui_phosphor::regular::CIRCLE
+                                            };
                                             let en_color = if track.enabled {
                                                 theme::METER_SAFE
                                             } else {
@@ -331,7 +354,7 @@ impl OxideApp {
                                             {
                                                 track.enabled = !track.enabled;
                                                 toggled_enabled =
-                                                    Some((TrackId(idx as u32), track.enabled));
+                                                    Some((track.engine_id, track.enabled));
                                                 gain_changed = true;
                                             }
 
@@ -356,8 +379,7 @@ impl OxideApp {
                                                     TrackKind::Audio => TrackKind::Vocal,
                                                     TrackKind::Vocal => TrackKind::Audio,
                                                 };
-                                                toggled_kind =
-                                                    Some((TrackId(idx as u32), track.kind));
+                                                toggled_kind = Some((track.engine_id, track.kind));
                                             }
 
                                             ui.allocate_ui_with_layout(
@@ -711,18 +733,7 @@ impl OxideApp {
             .clicked()
             && can_add
         {
-            let track_idx = self.tracks.len();
-            let next_id = track_idx + 1;
-            let name = format!("Track {next_id}");
-            self.tracks.push(TrackView::new(next_id, name.clone()));
-            self.send_engine(
-                EngineCommand::AddTrack {
-                    id: TrackId(track_idx as u32),
-                    name,
-                    kind: TrackKind::Audio,
-                },
-                Some(format!("Track {next_id} adăugat")),
-            );
+            self.add_audio_track();
         }
 
         if let Some((tid, en)) = toggled_enabled {

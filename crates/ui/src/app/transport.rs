@@ -6,7 +6,7 @@ use shared::{EngineCommand, MeterSnapshot, TrackKind};
 
 use crate::theme;
 
-use super::state::{BottomMode, OxideApp, SnapMode, TrackView};
+use super::state::{BottomMode, OxideApp, SnapMode};
 
 impl OxideApp {
     pub(super) fn toggle_record(&mut self, is_recording: bool) {
@@ -85,6 +85,33 @@ impl OxideApp {
     pub(super) fn render_menu_bar(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
         egui::menu::bar(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui
+                    .add_enabled(
+                        false,
+                        egui::Button::new(format!(
+                            "{} Open Project (.0x) (Ctrl+O)",
+                            egui_phosphor::regular::FOLDER_OPEN
+                        )),
+                    )
+                    .on_disabled_hover_text("Pregătit pentru F0.5 (așteaptă semnătura engine)")
+                    .clicked()
+                {
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        false,
+                        egui::Button::new(format!(
+                            "{} Save Project (.0x) (Ctrl+S)",
+                            egui_phosphor::regular::FLOPPY_DISK
+                        )),
+                    )
+                    .on_disabled_hover_text("Pregătit pentru F0.5 (așteaptă semnătura engine)")
+                    .clicked()
+                {
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button("Export Mix WAV").clicked() {
                     let path = PathBuf::from(self.export_path.trim());
                     self.send_engine(
@@ -142,26 +169,7 @@ impl OxideApp {
                     .add_enabled(can_add, egui::Button::new("Add Audio Track"))
                     .clicked()
                 {
-                    let next_engine_id = self
-                        .tracks
-                        .iter()
-                        .map(|t| t.engine_id.0)
-                        .max()
-                        .map(|m| m + 1)
-                        .unwrap_or(0);
-                    let next_display = next_engine_id as usize + 1;
-                    let name = format!("Track {next_display}");
-                    let mut tv = TrackView::new(next_display, name.clone());
-                    tv.engine_id = shared::TrackId(next_engine_id);
-                    self.tracks.push(tv);
-                    self.send_engine(
-                        EngineCommand::AddTrack {
-                            id: shared::TrackId(next_engine_id),
-                            name,
-                            kind: TrackKind::Audio,
-                        },
-                        Some(format!("Track {next_display} adăugat")),
-                    );
+                    self.add_audio_track();
                     ui.close_menu();
                 }
                 if ui.button("Toggle Mute (M)").clicked() {
@@ -280,9 +288,9 @@ impl OxideApp {
             ui.separator();
 
             let play_btn = egui::Button::new(if meters.is_playing {
-                "▶ Playing"
+                format!("{} Playing", egui_phosphor::regular::PLAY)
             } else {
-                "▶ Play"
+                format!("{} Play", egui_phosphor::regular::PLAY)
             })
             .fill(if meters.is_playing {
                 theme::METER_SAFE.gamma_multiply(0.3)
@@ -298,7 +306,7 @@ impl OxideApp {
             }
 
             if ui
-                .button("■ Stop")
+                .button(format!("{} Stop", egui_phosphor::regular::STOP))
                 .on_hover_text("Stop (Space)")
                 .clicked()
             {
@@ -306,9 +314,9 @@ impl OxideApp {
             }
 
             let rec_btn = egui::Button::new(if meters.is_recording {
-                "■ Stop Rec"
+                format!("{} Stop Rec", egui_phosphor::regular::STOP)
             } else {
-                "● Record"
+                format!("{} Record", egui_phosphor::regular::RECORD)
             })
             .fill(if meters.is_recording {
                 theme::METER_HOT.gamma_multiply(0.35)
@@ -345,7 +353,10 @@ impl OxideApp {
                 self.send_engine(
                     EngineCommand::SetInputMonitoring(on),
                     Some(if on {
-                        "⚠ Input Monitor PORNIT (risc de microfonie fără căști izolate)".to_owned()
+                        format!(
+                            "{} Input Monitor PORNIT (risc de microfonie fără căști izolate)",
+                            egui_phosphor::regular::WARNING
+                        )
                     } else {
                         "Input Monitor oprit".to_owned()
                     }),
@@ -398,7 +409,11 @@ impl OxideApp {
                 });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ai_btn = egui::Button::new("✦ AI Engineer").fill(if self.ai_drawer_open {
+                let ai_btn = egui::Button::new(format!(
+                "{} AI Engineer",
+                egui_phosphor::regular::SPARKLE
+            ))
+            .fill(if self.ai_drawer_open {
                     theme::ACCENT_LILAC_DIM
                 } else {
                     theme::BG_WIDGET

@@ -9,4 +9,5 @@ audio-engine = { path = "../audio-engine" }
 ai-mixer = { path = "../ai-mixer" }
 eframe = "0.31"
 egui = "0.31"
+egui-phosphor = "0.9"
 shared = { path = "../shared" }

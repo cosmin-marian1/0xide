@@ -485,8 +485,10 @@ impl OxideApp {
                     .zip(snap_track.clips.iter())
                     .all(|(ui_c, eng_c)| {
                         ui_c.id == eng_c.id.0
+                            && ui_c.name == eng_c.name
                             && (ui_c.start_sec - eng_c.start_sec).abs() < 0.001
                             && (ui_c.dur_sec - eng_c.dur_sec).abs() < 0.001
+                            && (!ui_c.peaks.is_empty() || eng_c.dur_sec <= 0.001)
                     });
             if !clips_match {
                 if let Some(clips) = self.engine.track_clips(snap_track.id) {
@@ -562,6 +564,34 @@ impl OxideApp {
             .unwrap_or(TrackId(idx as u32))
     }
 
+    pub(super) fn add_audio_track(&mut self) -> Option<TrackId> {
+        if self.tracks.len() >= shared::MAX_TRACKS {
+            return None;
+        }
+        let next_engine_id = self
+            .tracks
+            .iter()
+            .map(|t| t.engine_id.0)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0);
+        let tid = TrackId(next_engine_id);
+        let next_display = next_engine_id as usize + 1;
+        let name = format!("Track {next_display}");
+        let mut tv = TrackView::new(next_display, name.clone());
+        tv.engine_id = tid;
+        self.tracks.push(tv);
+        self.send_engine(
+            EngineCommand::AddTrack {
+                id: tid,
+                name,
+                kind: TrackKind::Audio,
+            },
+            Some(format!("Track {next_display} adăugat")),
+        );
+        Some(tid)
+    }
+
     pub(super) fn push_track_params(&mut self, idx: usize) {
         let Some(track) = self.tracks.get_mut(idx) else {
             return;
@@ -571,9 +601,6 @@ impl OxideApp {
         AiMixer::sanitize_params(&mut p);
         track.params = p;
         self.send_engine(EngineCommand::SetTrackParams(tid, p), None);
-        if tid == TrackId(1) {
-            self.send_engine(EngineCommand::UpdateVocalParams(p), None);
-        }
     }
 
     pub(super) fn push_vocal_params(&mut self) {

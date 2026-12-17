@@ -19,6 +19,10 @@ pub const METER_WARN: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
 pub const METER_HOT: Color32 = Color32::from_rgb(0xFB, 0x71, 0x85);
 
 pub fn apply_theme(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
+
     let mut visuals = Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_PANEL;
