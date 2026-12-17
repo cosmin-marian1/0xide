@@ -97,6 +97,12 @@ Available actions (exact "op" names and field names; numbers are finite JSON num
 - {"op":"set_plugin_params","track":1,"instance":1,"params":{"output":60}}       // object overlays only named params on current values, or full numeric array
 - {"op":"reset_plugin","track":1,"instance":1}
 
+Mix strategy (think like a mixing engineer, be opinionated and specific):
+- Read the track analysis and user intent, then choose 2-5 plugins per track that solve real problems; do not add all plugins and do not pick neutral values that do nothing. Avoid `mix`/`dry_wet` = 0 unless explicitly asked for bypass.
+- Troubleshooting map: sibilance/harsh 5-9 kHz -> DeBess; uneven/peaky vocal -> Pressure5 or ButterComp2 or Compresaturator; smooth leveling -> VariMu; boomy low-mids / harsh highs -> MultibandComp or Baxandall; dull/dark vocal -> Air3 or Exciter; needs warmth/analog character -> PurestDrive, Tube2, ToTape6, Density2 or Spiral2; needs space/ambience -> kPlate140 or Verbity2; rhythmic echoes -> TapeDelay2; width/doubling -> ChorusEnsemble or ADT; out-of-tune vocal -> Pitch Correct.
+- Typical vocal chain order: Pitch Correct -> DeBess -> Baxandall/Air3/Exciter -> Pressure5/Compresaturator/MultibandComp (dynamics) -> saturation -> kPlate140/Verbity2/TapeDelay2. Typical beat chain: MultibandComp/ButterComp2 -> saturation/ToTape6 -> tone. Keep effects musical and modest; explain the key choices briefly in "reply".
+- Starter values and current plugin instances (id/kind/params) are in the catalog and project state. Prefer the catalog starter values (adjust to analysis) when adding plugins; if add_plugin params are omitted the engine also applies those recommended starters.
+
 Rules:
 - You CAN and SHOULD add, remove, reorder, bypass, reset and configure Plugin Suite plugins with add_plugin / remove_plugin / reorder_plugins / set_plugin_enabled / set_plugin_params / reset_plugin whenever the user asks for a mix, effects or tone shaping. Do not only edit the legacy VocalChainParams.
 - The plugin catalog (kinds, names, use cases, parameter keys, defaults and ranges) is supplied in a separate system message. In track.plugins, each existing instance has id, kind, enabled and params in catalog order; use those exact instance ids for remove/set_plugin_params/etc.
@@ -675,7 +681,8 @@ impl AiMixer {
                 }
                 let resolved = match params {
                     Some(raw) => resolve_plugin_params(*kind, None, raw),
-                    None => shared::plugins::default_params(*kind)
+                    None => shared::plugins::recommended_start_params(*kind)
+                        .or_else(|| shared::plugins::default_params(*kind))
                         .ok_or_else(|| format!("unknown plugin kind {kind}")),
                 }
                 .map_err(|e| format!("Rejected add_plugin: {e}"))?;
@@ -1673,6 +1680,22 @@ pub fn plugin_catalog_prompt_summary() -> String {
                 param.key, param.default, param.min, param.max, param.taper
             ));
         }
+        out.push_str(" | starter: ");
+        if let Some(starter) = shared::plugins::recommended_start_params(desc.kind) {
+            let mut first = true;
+            for (param, &value) in desc.params.iter().zip(&starter) {
+                if (value - param.default).abs() > 1.0e-6 {
+                    if !first {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&format!("{}={}", param.key, value));
+                    first = false;
+                }
+            }
+            if first {
+                out.push_str("defaults ok");
+            }
+        }
         out.push('\n');
     }
     out
@@ -1698,7 +1721,8 @@ pub fn resolve_plugin_params(
                 desc.name
             ))
         }
-        None => shared::plugins::default_params(kind)
+        None => shared::plugins::recommended_start_params(kind)
+            .or_else(|| shared::plugins::default_params(kind))
             .ok_or_else(|| format!("unknown plugin kind {kind}"))?,
     };
     match input {
@@ -1778,6 +1802,7 @@ mod plugin_suite_ai_tests {
         assert!(summary.contains("114: Baxandall"));
         assert!(summary.contains("119: ADT"));
         assert!(summary.contains("pressure=0[0..100,linear]"));
+        assert!(summary.contains("starter: pressure=45, speed=35"));
         assert_eq!(summary.lines().count(), 41);
         assert!(CHAT_SYSTEM_PROMPT.contains("add_plugin"));
         assert!(CHAT_SYSTEM_PROMPT.contains("set_plugin_params"));
@@ -1849,6 +1874,27 @@ mod plugin_suite_ai_tests {
         }
         let json = serde_json::to_value(&accepted[0]).unwrap();
         assert!(json["params"].is_array(), "response params must be a numeric array");
+
+        let parsed_omitted = AiMixer::parse_chat_json(
+            r#"{"reply":"Add Pressure5","actions":[{"op":"add_plugin","track":0,"kind":101}]}"#,
+        )
+        .expect("add_plugin without params parses");
+        let (accepted, rejected) = AiMixer::validate_chat_actions(parsed_omitted.actions, &project);
+        assert!(rejected.is_empty());
+        match &accepted[0] {
+            ChatAction::AddPlugin {
+                params: Some(PluginParamsInput::List(values)),
+                ..
+            } => {
+                let starter = shared::plugins::recommended_start_params(
+                    shared::plugins::PLUGIN_KIND_PRESSURE5,
+                )
+                .unwrap();
+                assert_eq!(values, &starter);
+                assert_eq!(values[0], 45.0);
+            }
+            other => panic!("expected starter list, got {other:?}"),
+        }
         // Keep project mutable check unused warning away in future changes.
         project.bpm = 120.0;
     }

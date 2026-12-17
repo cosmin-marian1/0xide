@@ -46,7 +46,8 @@ pub struct PluginParamDescriptor {
 
 pub mod plugin_catalog;
 pub use plugin_catalog::{
-    clamp_params, default_params, descriptor, params_in_range, PLUGIN_CATALOG,
+    clamp_params, default_params, descriptor, params_in_range, recommended_start_params,
+    PLUGIN_CATALOG,
     PLUGIN_KIND_ADT, PLUGIN_KIND_AIR3, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
     PLUGIN_KIND_CHORUSENSEMBLE, PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS,
     PLUGIN_KIND_DENSITY2, PLUGIN_KIND_EXCITER, PLUGIN_KIND_KPLATE140, PLUGIN_KIND_MULTIBAND_COMP,

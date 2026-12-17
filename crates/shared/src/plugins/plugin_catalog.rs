@@ -1619,6 +1619,139 @@ pub fn params_in_range(kind: u16, params: &[f32]) -> bool {
         })
 }
 
+/// Musically useful starting point for a freshly added instance. Airwindows
+/// plugins default to neutral/inactive values in the original code; these
+/// studio starters make an AI-added plugin immediately audible while still
+/// clamping every value to the descriptor ranges.
+pub fn recommended_start_params(kind: u16) -> Option<Vec<f32>> {
+    let d = descriptor(kind)?;
+    let mut params = default_params(kind)?;
+    let overrides: &[(&str, f32)] = match kind {
+        PLUGIN_KIND_PITCH_CORRECT => &[("retune_speed", 0.5)],
+        PLUGIN_KIND_PRESSURE5 => &[
+            ("pressure", 45.0),
+            ("speed", 35.0),
+            ("mewines", 65.0),
+            ("paw_claw", 50.0),
+            ("output", 45.0),
+            ("dry_wet", 100.0),
+        ],
+        PLUGIN_KIND_VARIMU => &[
+            ("intensity", 45.0),
+            ("speed", 40.0),
+            ("output", 90.0),
+            ("dry_wet", 100.0),
+        ],
+        PLUGIN_KIND_BUTTERCOMP2 => &[
+            ("compress", 45.0),
+            ("output", 48.0),
+            ("dry_wet", 100.0),
+        ],
+        PLUGIN_KIND_DEBESS => &[
+            ("intense", 70.0),
+            ("sharp", 45.0),
+            ("depth", 35.0),
+            ("filter", 60.0),
+            ("sense", 0.0),
+        ],
+        PLUGIN_KIND_COMPRESATURATOR => &[
+            ("drive_db", 6.0),
+            ("clamp", 60.0),
+            ("expand", 1250.0),
+            ("output", 90.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_MULTIBAND_COMP => &[
+            ("low_threshold_db", -30.0),
+            ("mid_threshold_db", -26.0),
+            ("high_threshold_db", -24.0),
+            ("low_makeup_db", 1.0),
+            ("mid_makeup_db", 1.0),
+            ("high_makeup_db", 0.5),
+        ],
+        PLUGIN_KIND_PURESTDRIVE => &[("drive", 35.0)],
+        PLUGIN_KIND_TUBE2 => &[("input", 60.0), ("tube", 45.0)],
+        PLUGIN_KIND_TOTAPE6 => &[
+            ("input_db", 3.0),
+            ("soften", 45.0),
+            ("head_bump", 60.0),
+            ("flutter", 25.0),
+            ("output_db", -1.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_DENSITY2 => &[
+            ("density", 45.0),
+            ("highpass", 20.0),
+            ("output", 95.0),
+            ("mix", 90.0),
+        ],
+        PLUGIN_KIND_SPIRAL2 => &[
+            ("input", 65.0),
+            ("highpass", 15.0),
+            ("presence", 55.0),
+            ("output", 90.0),
+            ("mix", 90.0),
+        ],
+        PLUGIN_KIND_AIR3 => &[("air", 55.0), ("gnd", 50.0)],
+        PLUGIN_KIND_EXCITER => &[("freq", 60.0), ("excite", 30.0)],
+        PLUGIN_KIND_BAXANDALL => &[("bass_db", 1.5), ("treble_db", 1.0), ("output_db", 0.0)],
+        PLUGIN_KIND_KPLATE140 => &[
+            ("decay", 50.0),
+            ("pre_delay_ms", 12.0),
+            ("damping", 50.0),
+            ("low_cut_hz", 150.0),
+            ("high_cut_hz", 9000.0),
+            ("drive", 5.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_VERBITY2 => &[
+            ("room_size", 50.0),
+            ("decay", 55.0),
+            ("damping", 50.0),
+            ("pre_delay_ms", 15.0),
+            ("low_cut_hz", 150.0),
+            ("high_cut_hz", 9000.0),
+            ("width", 100.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_TAPEDELAY2 => &[
+            ("time_ms", 250.0),
+            ("sync", 1.0),
+            ("subdivision", 3.0),
+            ("feedback", 28.0),
+            ("drive", 25.0),
+            ("wow_flutter", 18.0),
+            ("low_cut_hz", 120.0),
+            ("high_cut_hz", 7000.0),
+            ("stereo_mode", 0.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_CHORUSENSEMBLE => &[
+            ("rate_hz", 0.8),
+            ("depth_ms", 4.0),
+            ("delay_ms", 14.0),
+            ("voices", 3.0),
+            ("stereo_width", 75.0),
+            ("mix", 100.0),
+        ],
+        PLUGIN_KIND_ADT => &[
+            ("delay_ms", 30.0),
+            ("detune_cents", 10.0),
+            ("wow", 20.0),
+            ("flutter", 12.0),
+            ("stereo_width", 70.0),
+            ("mix", 100.0),
+        ],
+        _ => &[],
+    };
+    for (key, value) in overrides {
+        if let Some(index) = d.params.iter().position(|p| p.key == *key) {
+            params[index] = *value;
+        }
+    }
+    clamp_params(kind, &params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1642,6 +1775,19 @@ mod tests {
                 assert!(!p.description.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn recommended_starters_are_valid_and_non_neutral() {
+        for d in PLUGIN_CATALOG {
+            let starter = recommended_start_params(d.kind).unwrap();
+            assert!(params_in_range(d.kind, &starter), "bad starter for {}", d.name);
+        }
+        let p5 = recommended_start_params(PLUGIN_KIND_PRESSURE5).unwrap();
+        assert_eq!(p5[0], 45.0);
+        let db = recommended_start_params(PLUGIN_KIND_DEBESS).unwrap();
+        assert!(db[0] > 0.0);
+        assert!(recommended_start_params(999).is_none());
     }
 
     #[test]
