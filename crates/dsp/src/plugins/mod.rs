@@ -10,6 +10,7 @@ pub mod dynamics;
 mod factory;
 pub mod pitch;
 mod rack;
+pub mod spatial;
 pub mod tonal;
 pub mod tone;
 mod saturation;
@@ -22,6 +23,9 @@ pub use pitch::{
 };
 pub use rack::{DspPlugin, MockGainPlugin, PluginMeter, PluginRack};
 pub use tonal::BaxandallPlugin;
+pub use spatial::{
+    AdtPlugin, ChorusEnsemblePlugin, KPlate140Plugin, TapeDelay2Plugin, Verbity2Plugin,
+};
 pub use tone::{Air3Plugin, ExciterPlugin};
 pub use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 

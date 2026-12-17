@@ -248,6 +248,10 @@ impl DspPlugin for TapeDelay2Plugin {
         (out_l, out_r)
     }
 
+    fn set_tempo_bpm(&mut self, bpm: f32) {
+        TapeDelay2Plugin::set_tempo_bpm(self, bpm);
+    }
+
     fn latency_samples(&self) -> u32 {
         0
     }

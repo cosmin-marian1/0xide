@@ -34,6 +34,9 @@ pub trait DspPlugin: Send {
     fn process_frame(&mut self, left: f32, right: f32) -> (f32, f32);
     /// Latency introduced by this plugin, in samples at the active rate.
     fn latency_samples(&self) -> u32;
+    /// Optional tempo-sync hook (plugins such as TapeDelay2 override this).
+    #[allow(unused_variables)]
+    fn set_tempo_bpm(&mut self, bpm: f32) {}
     /// Latest meter values.
     fn meter(&self) -> PluginMeter;
 }
@@ -169,6 +172,15 @@ impl PluginRack {
             for slot in &mut self.slots {
                 slot.plugin.prepare(sr);
                 slot.plugin.reset();
+            }
+        }
+    }
+
+    /// Propagate project tempo to tempo-synced plugins.
+    pub fn set_tempo_bpm(&mut self, bpm: f32) {
+        if bpm.is_finite() {
+            for slot in &mut self.slots {
+                slot.plugin.set_tempo_bpm(bpm);
             }
         }
     }
