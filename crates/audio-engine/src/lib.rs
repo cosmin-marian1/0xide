@@ -1,5 +1,6 @@
 mod graph;
 mod persistence;
+mod recording;
 mod wav;
 
 use std::sync::{
@@ -13,6 +14,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 pub use dsp::SPECTRUM_BINS;
 use dsp::{is_valid_order, Device, SpectrumAnalyzer, DEFAULT_ORDER, SPECTRUM_FFT_SIZE};
 use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings, SpectrumTap};
+use recording::{RecordingSink, RecordingSummary};
 use rtrb::{Consumer, Producer, RingBuffer};
 use shared::{
     AuxBus, ClipId, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
@@ -24,7 +26,6 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 type Frame = (f32, f32);
 
 const OFFLINE_RATE: u32 = 48_000;
-const MAX_RECORD_SECONDS: usize = 120;
 
 pub struct Engine {
     project: Project,
@@ -34,7 +35,9 @@ pub struct Engine {
     undo_group_snapshot: Option<Project>,
     clips_before_capture: Vec<Clip>,
     recording_truncated: bool,
+    recording_error: bool,
     capture_pending: Option<usize>,
+    capture_sink: Option<RecordingSink>,
     input_monitoring: bool,
     active: Option<Active>,
     initial_seek: f32,
@@ -228,7 +231,9 @@ impl Engine {
             undo_group_snapshot: None,
             clips_before_capture: Vec::new(),
             recording_truncated: false,
+            recording_error: false,
             capture_pending: None,
+            capture_sink: None,
             input_monitoring: false,
             active: None,
             initial_seek: 0.0,
@@ -482,21 +487,27 @@ impl Engine {
             return Err("The previous capture is still active".into());
         }
         let slot = self.slot(id)?;
-        let track = self.project.tracks[slot].as_ref().unwrap();
-        let settings = track.settings;
+        let settings = self.project.tracks[slot].as_ref().unwrap().settings;
         self.start()?;
+        let sample_rate = self.active.as_ref().unwrap().sample_rate;
+        let (sink, sink_producer) = RecordingSink::start(sample_rate)?;
         let active = self.active_mut()?;
         if active.control.is_full() {
             return Err("Audio command queue is full".into());
         }
-        let capacity = active.sample_rate as usize * MAX_RECORD_SECONDS;
-        let mut renderer =
-            RenderTrack::new(id, vec![(0.0, 0.0); capacity], settings, active.sample_rate);
+        let mut renderer = RenderTrack::new(id, Vec::new(), settings, sample_rate);
         renderer.frame_len = 0;
         active.start_input()?;
-        active.send(Control::StartRecord(slot, Box::new(renderer)))?;
+        active.send(Control::StartRecord(
+            slot,
+            Box::new(renderer),
+            sink_producer,
+        ))?;
         self.clips_before_capture = self.project.tracks[slot].as_ref().unwrap().clips.clone();
         self.capture_pending = Some(slot);
+        self.capture_sink = Some(sink);
+        self.recording_error = false;
+        self.recording_truncated = false;
         Ok(())
     }
 
@@ -584,6 +595,7 @@ impl Engine {
         }
         let mut snapshot = empty_snapshot();
         snapshot.playhead_sec = self.initial_seek;
+        snapshot.recording_error = self.recording_error;
         for track in self.project.tracks.iter().flatten() {
             snapshot.tracks[usize::from(snapshot.track_count)] = TrackMeter {
                 id: track.id,
@@ -914,7 +926,7 @@ impl Engine {
         let soloed = mixer.soloed();
         let mut index = 0;
         while index < len || mixer.has_tail() {
-            let mix = mixer.frame(index, None, soloed);
+            let mix = mixer.frame(index, None, soloed, None);
             for sample in [mix.0, mix.1] {
                 writer.write_sample((sample * 8_388_607.0).round() as i32)?;
             }
@@ -925,51 +937,84 @@ impl Engine {
     }
 
     fn drain_recording(&mut self) {
-        let capture_slot = self.capture_pending;
+        let mut ended = false;
+        let mut event_error = false;
         if let Some(active) = &mut self.active {
-            while let Ok(sample) = active.recorded.pop() {
-                let Some(slot) = self.capture_pending else {
-                    continue;
-                };
-                match sample {
-                    Capture::Sample(sample) => {
-                        if let Some(clip) = self.project.tracks[slot]
-                            .as_mut()
-                            .and_then(|track| track.clips.first_mut())
-                        {
-                            if let Some(source) = Arc::get_mut(&mut clip.source) {
-                                source.samples.push((sample, sample));
-                                clip.range.end += 1;
+            while let Ok(event) = active.recorded.pop() {
+                match event {
+                    Capture::Start(id) => {
+                        if let Some(slot) = self.capture_pending {
+                            if let Some(track) = &self.project.tracks[slot] {
+                                debug_assert_eq!(track.id, id);
                             }
                         }
                     }
-                    Capture::Start(id) => {
-                        let track = self.project.tracks[slot].as_mut().unwrap();
-                        debug_assert_eq!(track.id, id);
-                        let id = ClipId(self.project.next_clip_id);
-                        self.project.next_clip_id += 1;
-                        track.clips = vec![Clip::new(
-                            id,
-                            Beat {
-                                samples: Vec::new(),
-                                sample_rate: active.sample_rate,
-                            },
-                            "Recording",
-                        )];
-                        self.recording_truncated = false;
-                    }
-                    Capture::Stop => self.capture_pending = None,
-                    Capture::Truncated => {
-                        self.recording_truncated = true;
-                        self.capture_pending = None;
+                    Capture::Stop => ended = true,
+                    Capture::Error => {
+                        ended = true;
+                        event_error = true;
                     }
                 }
             }
         }
-        if let Some(slot) = capture_slot.filter(|_| self.capture_pending.is_none()) {
-            let mut previous = self.project.clone();
-            previous.tracks[slot].as_mut().unwrap().clips =
-                std::mem::take(&mut self.clips_before_capture);
+        if ended {
+            if let Some(slot) = self.capture_pending.take() {
+                self.finalize_recording(slot, event_error);
+            }
+        }
+    }
+
+    fn finalize_recording(&mut self, slot: usize, event_error: bool) {
+        let mut error = None;
+        let mut recorded = None;
+        if let Some(mut sink) = self.capture_sink.take() {
+            let summary: RecordingSummary = sink.finish();
+            if let Some(message) = summary.error {
+                error = Some(message);
+            }
+            match Beat::read(&summary.path) {
+                Ok(beat) if !beat.samples.is_empty() => recorded = Some(beat),
+                Ok(_) => {}
+                Err(err) => {
+                    if error.is_none() {
+                        error = Some(format!(
+                            "recording ({} Hz, {} frames): {err}",
+                            summary.sample_rate, summary.frames
+                        ));
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&summary.path);
+        }
+        if event_error && error.is_none() {
+            error = Some("Recording buffer overflowed — disk could not keep up".into());
+        }
+        if error.is_some() {
+            self.recording_error = true;
+        }
+        let mut previous = self.project.clone();
+        previous.tracks[slot].as_mut().unwrap().clips =
+            std::mem::take(&mut self.clips_before_capture);
+        let previous_clips = previous.tracks[slot].as_ref().unwrap().clips.clone();
+        let changed = if let Some(beat) = recorded {
+            let id = ClipId(self.project.next_clip_id);
+            self.project.next_clip_id += 1;
+            self.project.tracks[slot].as_mut().unwrap().clips =
+                vec![Clip::new(id, beat, "Recording")];
+            true
+        } else {
+            self.project.tracks[slot].as_mut().unwrap().clips = previous_clips;
+            false
+        };
+        if changed {
+            let renderer = self.active.as_ref().map(|active| {
+                let rate = active.sample_rate;
+                let track = self.project.tracks[slot].as_ref().unwrap();
+                track.renderer(&track.clips, rate)
+            });
+            if let Some(renderer) = renderer {
+                let _ = self.update(Control::Replace(slot, Some(renderer)));
+            }
             self.remember(previous);
         }
     }
@@ -991,12 +1036,21 @@ impl Engine {
 
     fn stop_capture(&mut self, control: Control) -> Result<()> {
         if self.active.is_some() {
-            let active = self.active_mut()?;
-            active.send(control)?;
-            if let Some(input) = &active.input {
-                input.pause()?;
+            {
+                let active = self.active_mut()?;
+                active.send(control)?;
+                if let Some(input) = &active.input {
+                    input.pause()?;
+                }
             }
-            self.drain_recording();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+            loop {
+                self.drain_recording();
+                if self.capture_pending.is_none() || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
         Ok(())
     }
@@ -1009,12 +1063,11 @@ impl Engine {
         let format = supported.sample_format();
         let config = supported.config();
         let sample_rate = config.sample_rate.0;
-        let capacity = sample_rate as usize * MAX_RECORD_SECONDS;
         const COMMAND_CAPACITY: usize = 64;
         let (control, commands) = RingBuffer::new(COMMAND_CAPACITY);
         let (retired, reclaim) = RingBuffer::new((COMMAND_CAPACITY + 1) * MAX_TRACKS);
         let (microphone, input) = RingBuffer::new((sample_rate as usize / 4).max(1));
-        let (recorded, take) = RingBuffer::new(capacity + 64);
+        let (recorded, take) = RingBuffer::new(64);
         let (meters, snapshot) = triple_buffer::triple_buffer(&empty_snapshot());
         let (waveform, peaks) = triple_buffer::triple_buffer(&None);
         let (spectrum, spectrum_reader) = triple_buffer::triple_buffer(&None);
@@ -1025,6 +1078,7 @@ impl Engine {
             retired,
             input,
             recorded,
+            recording_sink: None,
             meters,
             waveform: LiveWaveform::new(waveform, sample_rate),
             sample_rate,
@@ -1032,7 +1086,7 @@ impl Engine {
             playing: false,
             recording: None,
             input_monitoring: self.input_monitoring,
-            recording_truncated: self.recording_truncated,
+            recording_error: self.recording_error,
         };
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match format {
@@ -1260,7 +1314,7 @@ mod tests {
         fn render(engine: &Engine, rate: u32) -> Vec<Frame> {
             let mut mixer = engine.mixer(rate);
             (0..mixer.len())
-                .map(|frame| mixer.frame(frame, None, false))
+                .map(|frame| mixer.frame(frame, None, false, None))
                 .collect()
         }
         let frames = render(&engine, 44_100);
@@ -1353,6 +1407,66 @@ mod tests {
                 .bypass
         );
         Ok(())
+    }
+
+    #[test]
+    fn streaming_recording_is_saved_and_autosaved_in_project() -> Result<()> {
+        let directory = std::env::temp_dir().join(format!("0xide-record-{}", std::process::id()));
+        std::fs::create_dir_all(directory.join("auto"))?;
+        let result = (|| {
+            let rate = 8_000;
+            let mut engine = Engine::new();
+            let (sink, mut producer) = RecordingSink::start(rate)?;
+            for index in 0..1_000 {
+                let sample = index as f32 / 4_000.0;
+                if producer.push((sample, -sample)).is_err() {
+                    return Err("recording ring overflowed in test".into());
+                }
+            }
+            drop(producer);
+            engine.capture_sink = Some(sink);
+            engine.clips_before_capture =
+                engine.project.tracks[1].as_ref().unwrap().clips.clone();
+            engine.finalize_recording(1, false);
+            assert!(!engine.recording_error);
+            let track = engine.project.tracks[1].as_ref().unwrap();
+            assert_eq!(track.clips.len(), 1);
+            assert_eq!(track.clips[0].source.samples.len(), 1_000);
+            assert_eq!(track.clips[0].source.sample_rate, rate);
+            assert_eq!(engine.analysis_input(TrackId(1))?.0, rate);
+
+            let project = directory.join("project.0x");
+            engine.save_project(&project)?;
+            let autosave = engine.autosave_project(&directory.join("auto/project.0x"))?;
+            autosave.join().unwrap()?;
+
+            let mut loaded = Engine::new();
+            loaded.load_project(&project)?;
+            assert_eq!(
+                loaded
+                    .project
+                    .tracks[1]
+                    .as_ref()
+                    .unwrap()
+                    .clips[0]
+                    .source
+                    .samples
+                    .len(),
+                1_000
+            );
+            let mut auto = Engine::new();
+            auto.load_project(&directory.join("auto/project.0x"))?;
+            assert_eq!(
+                auto.project.tracks[1].as_ref().unwrap().clips[0]
+                    .source
+                    .samples
+                    .len(),
+                1_000
+            );
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&directory);
+        result
     }
 
     #[test]

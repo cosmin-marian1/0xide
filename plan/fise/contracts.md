@@ -57,13 +57,14 @@ pub struct AudioAnalysisReport {
 - `EngineCommand`: `Play`, `Stop`, `StartRecord`, `StopRecord`, `LoadBeat(PathBuf)`, `UpdateVocalParams(VocalChainParams)`, `SetBeatGainDb(f32)`, `SetVocalGainDb(f32)`, `ExportWav(PathBuf)`.
 - V0.2: `TrackId(pub u32)` este un ID stabil, serializat ca număr JSON. ID-urile 0 și 1 identifică Beat și Vocal. ID-ul unui track rămâne același când alt track este șters.
 - `AddTrack { id: TrackId, name: String, kind: TrackKind }`, `RemoveTrack(TrackId)`, `LoadClip(TrackId, PathBuf)`, `SetTrackEnabled(TrackId, bool)`, `SetTrackGainDb(TrackId, f32)`, `SetTrackMute(TrackId, bool)`, `SetTrackSolo(TrackId, bool)` și `SetTrackParams(TrackId, VocalChainParams)`. Comenzile V0.1 pentru Beat și Vocal rămân disponibile.
-- `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` semnalează o captură întreruptă de o limită de buffer. Câmpurile V0.1 rămân disponibile.
+- `MeterSnapshot` este `Copy` și are `Default` neutru. `tracks: [TrackMeter; MAX_TRACKS]` conține `track_count` intrări valide, identificate prin `TrackMeter.id`. Fiecare intrare are `peak_l`, `peak_r` și `peak_hold`. `MAX_TRACKS` este 16. `recording_truncated` rămâne pentru compatibilitate (nu mai există limită de durată), iar `recording_error` semnalează că stream-ul de captură spre disc a fost oprit (buffer plin / eroare scriere) — UI-ul afișează eroarea. Câmpurile V0.1 rămân disponibile.
 - `Engine::live_waveform()` citește `Option<WaveformPeaks>` dintr-un triple buffer separat. `peaks[..len]` conține maxime absolute pentru captură, până la 2048 de valori. `frames_per_peak`, `frame_count` și `sample_rate` poziționează forma de undă pe axa timpului. `done` marchează finalul capturii, inclusiv trunchierea.
 
-- `TrackKind` are variantele `Audio` și `Vocal`. `SetTrackKind(TrackId, TrackKind)` schimbă tipul pistei și păstrează setările de mix. `StartTrackRecord(TrackId)` înregistrează pe pista Vocal specificată. Capturile sunt succesive, iar fiecare pistă păstrează propria captură. `StartRecord` folosește pista Vocal implicită, ID 1.
+- `TrackKind` are variantele `Audio` și `Vocal`. `SetTrackKind(TrackId, TrackKind)` schimbă tipul pistei și păstrează setările de mix. `StartTrackRecord(TrackId)` înregistrează pe pista specificată (Audio sau Vocal). Capturile sunt succesive, iar fiecare pistă păstrează propria captură. `StartRecord` folosește pista Vocal implicită, ID 1.
 - `SetInputMonitoring(bool)` controlează dacă microfonul intră în ieșirea audio în timpul capturii. Implicit este oprit. Captura rămâne disponibilă pentru redare și export.
 
 - `Seek(f32)` mută cursorul la secunda de proiect indicată, în limitele duratei audio. În timpul capturii comanda este respinsă.
+- Captura audio curge prin ring buffer lock-free către un fir scriitor care salvează WAV temporar pe disc; nu mai există `MAX_RECORD_SECONDS`/prealocare de 120 s. Dacă discul nu ține pasul, `recording_error` devine true, captura se oprește și UI-ul afișează eroarea.
 - `ClearClip(TrackId)` golește clipul și păstrează pista. `SetClipTrim(TrackId, f32, f32)` restrânge porțiunea vizibilă păstrând eșantioanele sursă. `DeleteClipRange(TrackId, f32, f32)` elimină selecția și lipește capetele. Intervalele folosesc secunde relative la clipul vizibil.
 - `Engine::clip_waveform(TrackId)` întoarce durata și maximele absolute ale clipului vizibil. `Engine::live_spectrum()` întoarce 64 de benzi logaritmice normalizate pentru ieșirea master. FFT rulează pe firul apelant.
 
@@ -75,6 +76,9 @@ pub struct AudioAnalysisReport {
 - `SetTempo(f32)` validează un BPM finit între 40 și 240 inclusiv. Tempo-ul implicit este 128 BPM. Comanda actualizează grila fără să mute clipurile audio.
 
 ## Changelog
+
+- T1: `crates/ui` (egui) eliminat; UI activ doar `crates/ui-tauri`.
+- T3: `MeterSnapshot.recording_error` + captură streaming pe disc fără limită de 120 s; `StartTrackRecord` acceptă orice tip de pistă.
 
 - `SetTrackSend(TrackId, AuxBus, f32)` setează nivelul liniar al unui send post-fader către `AuxBus::Reverb` sau `AuxBus::Delay`. Nivelul pornește de la 0, se limitează la `0..=1` și trebuie să fie finit. Returul stereo conține doar semnalul procesat și intră în master la playback și export.
 

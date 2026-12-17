@@ -37,7 +37,7 @@ export function useTelemetry(): TelemetryFrame {
   return useSyncExternalStore(subscribe, telemetrySnapshot);
 }
 
-export function useMeterFlag(key: "is_recording" | "recording_truncated"): boolean {
+export function useMeterFlag(key: "is_recording" | "recording_truncated" | "recording_error"): boolean {
   return useSyncExternalStore(subscribe, () => frame.meters[key]);
 }
 

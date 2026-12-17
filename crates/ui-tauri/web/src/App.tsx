@@ -93,6 +93,7 @@ function PlaylistWithTelemetry(
 export function App() {
   const isRecording = useMeterFlag("is_recording");
   const recordingTruncated = useMeterFlag("recording_truncated");
+  const recordingError = useMeterFlag("recording_error");
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
   const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
@@ -743,6 +744,11 @@ export function App() {
           <span>{statusMsg}</span>
           {recordingTruncated && (
             <span className="text-[var(--warn)]">⚠ recording-truncated</span>
+          )}
+          {recordingError && (
+            <span className="text-[var(--negative)]">
+              ⚠ Recording error — disk could not keep up (nothing was silently dropped)
+            </span>
           )}
         </div>
         <div className="font-mono-num flex items-center gap-3">

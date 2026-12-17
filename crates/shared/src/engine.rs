@@ -100,6 +100,8 @@ pub struct MeterSnapshot {
     pub track_count: u8,
     #[serde(default)]
     pub recording_truncated: bool,
+    #[serde(default)]
+    pub recording_error: bool,
 }
 
 pub const MAX_WAVEFORM_PEAKS: usize = 2048;

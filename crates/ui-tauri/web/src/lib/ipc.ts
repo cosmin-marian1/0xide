@@ -49,6 +49,7 @@ export interface MeterSnapshot {
   tracks: TrackMeter[];
   track_count: number;
   recording_truncated: boolean;
+  recording_error: boolean;
 }
 
 export interface WaveformPeaks {
@@ -202,6 +203,7 @@ export function defaultMeterSnapshot(): MeterSnapshot {
     })),
     track_count: 2,
     recording_truncated: false,
+    recording_error: false,
   };
 }
 
