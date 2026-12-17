@@ -42,6 +42,15 @@ struct Meters {
     limiter_gr_db: f32,
 }
 
+/// Linear scale for an integer PCM bit depth; 1-bit or >32-bit are refused
+/// before any shift (shifting by `bits - 2` would underflow/overflow).
+fn int_scale(bits: u16) -> Result<f32, String> {
+    if !(2..=32).contains(&bits) {
+        return Err(format!("unsupported bit depth: {bits} (need 2..=32)"));
+    }
+    Ok((1i64 << (bits - 1)) as f32)
+}
+
 /// Read every channel as `f32` in -1..1, returned channel-major.
 fn read_wav(path: &str) -> Result<(WavSpec, Vec<Vec<f32>>), String> {
     let mut reader = WavReader::open(path).map_err(|e| format!("{path}: {e}"))?;
@@ -62,7 +71,7 @@ fn read_wav(path: &str) -> Result<(WavSpec, Vec<Vec<f32>>), String> {
             }
         }
         SampleFormat::Int => {
-            let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
+            let scale = 1.0 / int_scale(spec.bits_per_sample)?;
             for (i, sample) in reader.samples::<i32>().enumerate() {
                 let s = sample.map_err(|e| e.to_string())?;
                 data[i % channels][frame] = s as f32 * scale;
@@ -78,7 +87,10 @@ fn read_wav(path: &str) -> Result<(WavSpec, Vec<Vec<f32>>), String> {
 fn write_wav(path: &str, spec: WavSpec, data: &[Vec<f32>]) -> Result<(), String> {
     let mut writer = WavWriter::create(path, spec).map_err(|e| format!("{path}: {e}"))?;
     let frames = data.iter().map(|c| c.len()).min().unwrap_or(0);
-    let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+    let scale = match spec.sample_format {
+        SampleFormat::Float => 0.0,
+        SampleFormat::Int => int_scale(spec.bits_per_sample)?,
+    };
 
     for frame in 0..frames {
         for channel in data.iter() {
@@ -213,4 +225,21 @@ fn main() -> ExitCode {
     }
     println!("scris: {output}");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn int_scale_rejects_bit_depths_outside_2_to_32() {
+        assert!(int_scale(0).is_err());
+        assert!(int_scale(1).is_err());
+        assert!(int_scale(33).is_err());
+        assert!(int_scale(u16::MAX).is_err());
+        assert_eq!(int_scale(2), Ok(2.0));
+        assert_eq!(int_scale(16), Ok(32_768.0));
+        assert_eq!(int_scale(24), Ok(8_388_608.0));
+        assert!(int_scale(32).unwrap() > 0.0);
+    }
 }

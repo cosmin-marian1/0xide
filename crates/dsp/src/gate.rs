@@ -128,4 +128,52 @@ mod tests {
             "gate closed too early, peak = {peak}"
         );
     }
+
+    #[test]
+    fn gain_ramps_are_click_free_on_open_and_close() {
+        let mut g = Gate::default();
+        g.set_thresh_db(-20.0);
+
+        // Open: constant 0.25 input, gate gain ramps with a 5 ms time constant.
+        let mut prev = 0.0_f32;
+        let mut max_open_delta = 0.0_f32;
+        for _ in 0..2_400 {
+            let y = g.process(0.25);
+            max_open_delta = max_open_delta.max((y - prev).abs());
+            prev = y;
+        }
+        // An instant open would jump by 0.25; the ramp moves ~1e-3 per sample.
+        assert!(
+            max_open_delta < 0.002,
+            "opening click: max delta = {max_open_delta}"
+        );
+        assert!(
+            prev > 0.24,
+            "gate did not open after 50 ms: output = {prev}"
+        );
+
+        // Close: ease the input down to -28 dBFS (below threshold - 6 dB
+        // hysteresis), then let the 120 ms close ramp take over.
+        let ramp_len = 960;
+        for i in 0..ramp_len {
+            let t = (i + 1) as f32 / ramp_len as f32;
+            let amp = 0.25 + (0.04 - 0.25) * t;
+            let _ = g.process(amp);
+        }
+        let mut max_close_delta = 0.0_f32;
+        let mut last = g.process(0.04);
+        for _ in 0..(FS * 1.5) as usize {
+            let y = g.process(0.04);
+            max_close_delta = max_close_delta.max((y - last).abs());
+            last = y;
+        }
+        assert!(
+            max_close_delta < 1.0e-4,
+            "closing click: max delta = {max_close_delta}"
+        );
+        assert!(
+            last.abs() < 1.0e-4,
+            "gate did not close: output = {last}"
+        );
+    }
 }
