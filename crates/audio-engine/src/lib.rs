@@ -537,6 +537,10 @@ impl Engine {
         self.change_settings(id, |settings| settings.order = order)
     }
 
+    pub fn output_sample_rate(&self) -> u32 {
+        self.active.as_ref().map_or(OFFLINE_RATE, |active| active.sample_rate)
+    }
+
     pub fn meter_snapshot(&mut self) -> MeterSnapshot {
         self.drain_recording();
         if let Some(active) = &mut self.active {

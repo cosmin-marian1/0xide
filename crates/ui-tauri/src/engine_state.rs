@@ -71,6 +71,7 @@ impl AudioState {
         let frame = json!({
             "meters": self.engine.meter_snapshot(),
             "spectrum": self.engine.live_spectrum().as_slice(),
+            "sample_rate": self.engine.output_sample_rate(),
             "waveform": self.waveform(),
         });
         self.channels.retain(|_, subscription| {

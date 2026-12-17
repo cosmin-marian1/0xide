@@ -9,6 +9,7 @@ import {
 export interface TelemetryFrame {
   meters: MeterSnapshot;
   spectrum: number[];
+  sample_rate?: number;
   waveform?: WaveformPeaks | null;
 }
 

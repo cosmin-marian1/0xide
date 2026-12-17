@@ -1,6 +1,5 @@
 import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiPanel } from "./components/AiPanel";
-import { AsciiCanvas } from "./components/AsciiCanvas";
 import { Browser } from "./components/Browser";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { MenuBar } from "./components/MenuBar";
@@ -80,11 +79,6 @@ const clipEdits = new Set([
 function PlaylistWithTelemetry(props: Omit<ComponentProps<typeof Playlist>, "playheadSec" | "liveWaveform">) {
   const { meters, waveform } = useTelemetry();
   return <Playlist {...props} playheadSec={meters.playhead_sec} liveWaveform={waveform} />;
-}
-
-function AsciiWithTelemetry(props: Pick<ComponentProps<typeof AsciiCanvas>, "bpm" | "isAiThinking">) {
-  const { meters, spectrum } = useTelemetry();
-  return <AsciiCanvas {...props} meters={meters} spectrum={spectrum} />;
 }
 
 export function App() {
@@ -582,10 +576,7 @@ export function App() {
             onClearClip={(id) => void dispatch({ ClearClip: id })}
           />
 
-          <AsciiWithTelemetry
-            bpm={project.bpm}
-            isAiThinking={isAiThinking}
-          />
+
         </main>
 
         <div id="ai-workspace" className={aiOpen ? "flex shrink-0" : "hidden"}>
@@ -600,7 +591,7 @@ export function App() {
       </div>
 
       {/* Bottom Rack / Mixer */}
-      <section className="glass-panel flex h-48 shrink-0 flex-col border-x-0 border-b-0">
+      <section className={`glass-panel flex shrink-0 flex-col border-x-0 border-b-0 ${bottomTab === "rack" ? "h-[min(36vh,340px)]" : "h-48"}`}>
         <div className="flex h-7 shrink-0 items-center gap-1 border-b border-[var(--edge)] px-2.5">
           <button
             className="daw-btn py-0.5 text-[11px]"

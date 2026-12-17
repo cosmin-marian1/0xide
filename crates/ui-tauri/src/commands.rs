@@ -40,6 +40,24 @@ pub async fn live_spectrum(state: State<'_, EngineState>) -> Result<Vec<f32>, St
 }
 
 #[tauri::command]
+pub async fn eq_response(
+    state: State<'_, EngineState>,
+    params: VocalChainParams,
+    enabled: bool,
+) -> Result<Value, String> {
+    let sample_rate = state.run(|audio| audio.engine.output_sample_rate()).await?;
+    let frequencies_hz: Vec<_> = (0..=160)
+        .map(|index| 20.0 * 1000_f32.powf(index as f32 / 160.0))
+        .collect();
+    let gain_db = if enabled {
+        dsp::eq_response_db(&params, sample_rate as f32, &frequencies_hz)
+    } else {
+        vec![0.0; frequencies_hz.len()]
+    };
+    Ok(json!({ "frequencies_hz": frequencies_hz, "gain_db": gain_db, "sample_rate": sample_rate }))
+}
+
+#[tauri::command]
 pub async fn clip_waveform(
     state: State<'_, EngineState>,
     track: TrackId,
