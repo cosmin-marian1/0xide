@@ -14,7 +14,7 @@ pub mod tonal;
 mod saturation;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
-pub use dynamics::{Pressure5Plugin, VariMuPlugin};
+pub use dynamics::{ButterComp2Plugin, Pressure5Plugin, VariMuPlugin};
 pub use factory::create_plugin;
 pub use pitch::{
     PitchCorrectPlugin, PitchDetection, PitchDetector, PITCH_CORRECT_LATENCY_SAMPLES,
