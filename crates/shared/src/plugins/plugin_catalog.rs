@@ -749,58 +749,16 @@ const MULTIBAND_COMP_PARAMS: &[PluginParamDescriptor] = &[
     },
 ];
 
-const PURESTDRIVE_PARAMS: &[PluginParamDescriptor] = &[
-    PluginParamDescriptor {
-        key: "drive",
-        name: "Drive",
-        unit: "%",
-        min: 0.0,
-        max: 100.0,
-        default: 35.0,
-        taper: "linear",
-        description: "Saturation drive into the gentle analog curve.",
-    },
-    PluginParamDescriptor {
-        key: "tone",
-        name: "Tone",
-        unit: "%",
-        min: 0.0,
-        max: 100.0,
-        default: 50.0,
-        taper: "linear",
-        description: "Post-saturation tilt (dark to bright).",
-    },
-    PluginParamDescriptor {
-        key: "output_db",
-        name: "Output",
-        unit: "dB",
-        min: -12.0,
-        max: 12.0,
-        default: 0.0,
-        taper: "linear",
-        description: "Output level trim.",
-    },
-    PluginParamDescriptor {
-        key: "mix",
-        name: "Mix",
-        unit: "%",
-        min: 0.0,
-        max: 100.0,
-        default: 100.0,
-        taper: "linear",
-        description: "Dry/wet mix.",
-    },
-    PluginParamDescriptor {
-        key: "oversample",
-        name: "Oversampling",
-        unit: "",
-        min: 0.0,
-        max: 2.0,
-        default: 0.0,
-        taper: "discrete",
-        description: "0=Off (fidelity to original), 1=2x, 2=4x (adds latency).",
-    },
-];
+const PURESTDRIVE_PARAMS: &[PluginParamDescriptor] = &[PluginParamDescriptor {
+    key: "drive",
+    name: "Drive",
+    unit: "%",
+    min: 0.0,
+    max: 100.0,
+    default: 0.0,
+    taper: "linear",
+    description: "Original Airwindows intensity. Higher values blend in more sine saturation.",
+}];
 
 const TUBE2_PARAMS: &[PluginParamDescriptor] = &[
     PluginParamDescriptor {
@@ -1677,7 +1635,7 @@ pub const PURESTDRIVE: PluginDescriptor = PluginDescriptor {
     category: "Saturation",
     params: PURESTDRIVE_PARAMS,
     description: "Subtle analog-style saturation adding harmonic richness and warmth without over-distorting (Airwindows PurestDrive port).",
-    use_cases: "Light warmth on clean vocals; gentle harmonic glue before compression; optional 2x/4x oversampling.",
+    use_cases: "Light warmth on clean vocals; gentle harmonic glue before compression.",
 };
 
 pub const TUBE2: PluginDescriptor = PluginDescriptor {

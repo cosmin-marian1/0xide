@@ -10,6 +10,7 @@ pub mod dynamics;
 mod factory;
 pub mod pitch;
 mod rack;
+mod saturation;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
 pub use dynamics::{Pressure5Plugin, VariMuPlugin};

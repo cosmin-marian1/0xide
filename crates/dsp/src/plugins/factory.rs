@@ -5,12 +5,13 @@
 //! integration can be developed and tested independently.
 
 use shared::plugins::{
-    clamp_params, default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_VARIMU,
+    clamp_params, default_params, descriptor, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_VARIMU,
 };
 
 use super::dynamics::{Pressure5Plugin, VariMuPlugin};
 
 use super::pitch::PitchCorrectPlugin;
+use super::saturation::PurestDrivePlugin;
 use super::{DspPlugin, PluginMeter};
 
 struct PlaceholderPlugin {
@@ -71,6 +72,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_PITCH_CORRECT => Box::new(PitchCorrectPlugin::new(48_000.0)),
         PLUGIN_KIND_PRESSURE5 => Box::new(Pressure5Plugin::new(48_000.0)),
         PLUGIN_KIND_VARIMU => Box::new(VariMuPlugin::new(48_000.0)),
+        PLUGIN_KIND_PURESTDRIVE => Box::new(PurestDrivePlugin::new()),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
     plugin.set_params(&clamped);

@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shared::plugins::{params_in_range, MAX_PLUGIN_INSTANCES};
+use shared::plugins::{params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_PURESTDRIVE};
 
 use super::*;
 
@@ -284,9 +284,15 @@ fn read_project(path: &Path) -> Result<Project> {
     let mut clip_ids = HashSet::new();
     let mut tracks = std::array::from_fn(|_| None);
     for (slot, saved) in manifest.tracks.into_iter().enumerate() {
-        let Some(saved) = saved else { continue };
+        let Some(mut saved) = saved else { continue };
         if !track_ids.insert(saved.id) {
             return Err("Duplicate project track ID".into());
+        }
+        for plugin in &mut saved.plugins {
+            if plugin.kind == PLUGIN_KIND_PURESTDRIVE && plugin.params.len() == 5 {
+                // Older preview builds saved four controls from the passthrough placeholder.
+                plugin.params.truncate(1);
+            }
         }
         let mut plugin_ids = HashSet::new();
         if saved.plugins.len() > MAX_PLUGIN_INSTANCES
@@ -385,6 +391,12 @@ mod tests {
             engine.send_command(EngineCommand::SetTempo(100.0))?;
             engine.save_project(&path)?;
             engine.load_project(&path)?;
+            assert_eq!(engine.project_snapshot().tracks[0].plugins, [plugin.clone()]);
+            engine.project.tracks[0].as_mut().unwrap().plugins[0].params =
+                vec![0.0, 50.0, 0.0, 100.0, 0.0];
+            let preview = directory.join("preview.0x");
+            engine.save_project(&preview)?;
+            engine.load_project(&preview)?;
             assert_eq!(engine.project_snapshot().tracks[0].plugins, [plugin]);
             engine.load_project(&path.with_extension("0x.bak"))?;
             assert_eq!(engine.project_snapshot().bpm, 96.0);
