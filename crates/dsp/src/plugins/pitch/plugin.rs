@@ -200,8 +200,8 @@ impl StftChannel {
             let lo = k.saturating_sub(rad);
             let hi = (k + rad).min(BINS - 1);
             let mut sum = 0.0_f32;
-            for j in lo..=hi {
-                sum += (self.mags[j] + 1.0e-9).ln();
+            for &mag in &self.mags[lo..=hi] {
+                sum += (mag + 1.0e-9).ln();
             }
             self.env[k] = (sum / (hi - lo + 1) as f32).exp();
         }

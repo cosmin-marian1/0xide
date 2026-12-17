@@ -166,6 +166,7 @@ impl DspPlugin for Pressure5Plugin {
         self.f = values[5];
     }
 
+    #[allow(clippy::approx_constant)]
     fn process_frame(&mut self, left: f32, right: f32) -> (f32, f32) {
         let mut input_sample_l = left as f64;
         let mut input_sample_r = right as f64;
