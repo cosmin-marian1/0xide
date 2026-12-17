@@ -120,3 +120,5 @@ mod tests {
         assert_eq!(clamped.eq_bands[0].gain_db, 18.0);
     }
 }
+
+pub mod plugins;

@@ -122,3 +122,65 @@ pub enum Provider {
 - `ai-mixer::AiMixer::validate_chat_actions` validează/clamp-ează fiecare acțiune înainte de a ajunge în engine (track/clip existent, BPM 40..240, gain -60..12 dB, sends 0..1, parametrii chain/EQ în limitele din `VocalChainParams::clamped`, ordine permutare 0..4, 7 flag-uri device, intervale clip finite). Acțiunile invalide sunt raportate în `rejected`, nu aplicate.
 - UI-ul (`crates/ui-tauri/web/src/lib/aiChat.ts`) transformă acțiunile în `EngineCommand`-uri și le trimite în `BeginUndoGroup`/`EndUndoGroup` (un singur pas de undo); `AddTrack` primește următorul ID liber. Istoricul chatului și starea panoului se păstrează în `localStorage` (`0xide-ai-chat-v1`, `0xide-ai-open`).
 - `suggest_mix` apelează acum efectiv modelul (fallback determinist doar fără cheie API pentru `OpenAiCompatible`); erorile HTTP/JSON sunt întoarse către UI, nu ascunse.
+## 5. Plugin Rack dinamic (P0.1)
+
+```rust
+pub const MAX_PLUGIN_INSTANCES: usize = 16;
+pub const MAX_PLUGIN_PARAMS: usize = 32;
+pub type PluginInstanceId = u32;
+
+/// ID-uri stabile, niciodată renumărate. 0..=6 rămân legacy-ului.
+pub struct PluginKind(pub u16);
+pub const PLUGIN_KIND_PITCH_CORRECT: u16 = 100;
+// 101 Pressure5, 102 VariMu, 103 ButterComp2, 104 DeBess, 105 Compresaturator,
+// 106 MultibandComp, 107 PurestDrive, 108 Tube2, 109 ToTape6, 110 Density2,
+// 111 Spiral2, 112 Air3, 113 Exciter, 114 Baxandall, 115 kPlate140,
+// 116 Verbity2, 117 TapeDelay2, 118 ChorusEnsemble, 119 ADT
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginInstanceSettings {
+    pub id: PluginInstanceId,
+    pub kind: u16,
+    pub enabled: bool,
+    /// Valori fizice clampate la descriptor (dB, Hz, ms, %, etc.).
+    pub params: Vec<f32>,
+}
+
+pub struct PluginDescriptor {
+    pub kind: u16,
+    pub name: &'static str,
+    pub category: &'static str, // "Pitch", "Dynamics", "Saturation", "Tone", "Spatial"
+    pub params: &'static [PluginParamDescriptor],
+    pub description: &'static str,
+    pub use_cases: &'static str,
+}
+pub struct PluginParamDescriptor {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub unit: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub taper: &'static str, // "linear" | "log" | "discrete"
+    pub description: &'static str,
+}
+```
+
+- **Catalogul de descriptorare** (nume, parametri, unități, range, default, taper, descriere, use cases) este sursa unică în `crates/shared/src/plugins.rs`; `dsp`, `ai-mixer`, `ui-tauri` și `ui` îl folosesc pe același. Fiecare parametru are index stabil în `params: Vec<f32>` (ordinea din descriptor).
+- `TrackSettings` / `Settings` păstrează câmpurile legacy; se adaugă `plugins: Vec<PluginInstanceSettings>` cu `#[serde(default)]` pentru compatibilitatea fișierelor vechi (lipsă → `[]`). `project_snapshot` și `SavedTrack` expun/persistă `plugins`.
+- **Comenzi noi `EngineCommand`** (toate într-un singur pas de undo când e cazul):
+  - `AddPlugin { track: TrackId, id: PluginInstanceId, kind: u16, params: Vec<f32> }`
+  - `RemovePlugin { track: TrackId, instance: PluginInstanceId }`
+  - `ReorderPlugins { track: TrackId, order: Vec<PluginInstanceId> }`
+  - `SetPluginEnabled { track: TrackId, instance: PluginInstanceId, enabled: bool }`
+  - `SetPluginParams { track: TrackId, instance: PluginInstanceId, params: Vec<f32> }`
+  - `ResetPlugin { track: TrackId, instance: PluginInstanceId }`
+  - `SetTempo` existent notifică și rack-urile tempo-sync (ex. `TapeDelay2`).
+- **Audio thread**:
+  - `RenderTrack` conține `plugins: RenderPluginRack` cu maxim 16 noduri, fiecare construit la sample rate-ul activ (`prepare(sample_rate)`), fără alocări la `process`.
+  - Schimbările structurale (add/remove/reorder/reset) se construiesc pe firul de control și se trimit prin `Control` ca cutie deținută (pointer swap + coadă `retired` existentă); schimbările live de parametri/enabled folosesc mesaje `Copy` mici (`[f32; MAX_PLUGIN_PARAMS]`), fără realocare, cu smoothing în plugin.
+  - Schimbarea sample rate-ului sau încărcarea proiectului reconstruiește rack-urile pe control thread; audio thread nu alocă niciodată.
+  - `MeterSnapshot` rămâne `Copy`/stabil; metricile pluginurilor (gain reduction, peak, pitch detectat etc.) se expun printr-un triple buffer separat citit de UI prin comandă IPC `plugin_meters(track)` (throttle UI ~30–60 Hz).
+  - **Latency compensation (PDC)**: fiecare plugin raportează `latency_samples()`. Engine calculează latența per lanț de pistă și aliniază pistele la playback și export cu un delay egalizator fix alocat pe control thread (`latency_report` în snapshot). Pluginurile zero-latency din portul de bază au `0`; oversampling-ul opțional / pitch lookahead raportează corect și se testează explicit.
+- **Persistență**: schema fișierului `.0x` urcă la v2 pentru `plugins`; fișierele v1 se încarcă fără erori cu `plugins=[]`; autosave/recovery și undo/redo păstrează rack-ul. Preset-urile utilizator se salvează în `localStorage` (`0xide-plugin-presets-v1`) + preset-uri factory în shared/UI JSON; parametrii sunt în proiect.
+- **IPC Tauri**: `plugin_catalog()` întoarce descriptorii serializați; comenzile `send_command` existente transportă noile variante; `plugin_meters(track)` întoarce starea live.
