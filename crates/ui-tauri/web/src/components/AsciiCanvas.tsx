@@ -1,14 +1,18 @@
 import { useEffect, useRef } from "react";
 import {
   SPECTRUM_TICKS,
-  frequencyToColumn,
   renderPlanetGrid,
   renderReadout,
-  renderSpectrumGrid,
   stepAsciiState,
   type AsciiInput,
   type AsciiState,
 } from "../engine/ascii";
+import {
+  buildHeatPalette,
+  frequencyToY,
+  parseCssColor,
+  type Rgb,
+} from "../engine/spectrogram";
 import type { MeterSnapshot } from "../lib/ipc";
 
 interface AsciiCanvasProps {
@@ -18,6 +22,29 @@ interface AsciiCanvasProps {
   isAiThinking: boolean;
 }
 
+const HIST_COLS = 200;
+const BINS = 64;
+
+interface SpectrumHistory {
+  columns: Float32Array[];
+  head: number;
+  count: number;
+  lastSpectrum: number[] | null;
+  lastPaletteKey: string;
+  image: ImageData | null;
+}
+
+function newHistory(): SpectrumHistory {
+  return {
+    columns: Array.from({ length: HIST_COLS }, () => new Float32Array(BINS)),
+    head: 0,
+    count: 0,
+    lastSpectrum: null,
+    lastPaletteKey: "",
+    image: null,
+  };
+}
+
 export function AsciiCanvas({
   meters,
   spectrum,
@@ -25,8 +52,9 @@ export function AsciiCanvas({
   isAiThinking,
 }: AsciiCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const historyRef = useRef<SpectrumHistory | null>(null);
   const stateRef = useRef<AsciiState>({ phase: 0, smoothEnergy: 0 });
-  const peaksRef = useRef<number[]>(new Array(64).fill(0));
   const dataRef = useRef({ meters, spectrum, bpm, isAiThinking });
   const reducedRef = useRef(false);
   const drawOnceRef = useRef<(() => void) | null>(null);
@@ -37,6 +65,12 @@ export function AsciiCanvas({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+
+    const offscreen = document.createElement("canvas");
+    offscreen.width = HIST_COLS;
+    offscreen.height = BINS;
+    offscreenRef.current = offscreen;
+    const histCtx = offscreen.getContext("2d");
 
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     reducedRef.current = media.matches;
@@ -57,12 +91,16 @@ export function AsciiCanvas({
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const styles = getComputedStyle(document.documentElement);
-      const acc = styles.getPropertyValue("--acc").trim() || "#c9a7ff";
-      const fg2 = styles.getPropertyValue("--fg-2").trim() || "#b4acc8";
-      const hot = styles.getPropertyValue("--negative").trim() || "#fb7185";
-      const pos = styles.getPropertyValue("--positive").trim() || "#34d399";
-      const bgDeep =
+      const accCss = styles.getPropertyValue("--acc").trim() || "#c9a7ff";
+      const fg2Css = styles.getPropertyValue("--fg-2").trim() || "#b4acc8";
+      const hotCss = styles.getPropertyValue("--negative").trim() || "#fb7185";
+      const posCss = styles.getPropertyValue("--positive").trim() || "#34d399";
+      const bgCss =
         styles.getPropertyValue("--glass-deep").trim() || "rgba(14,11,23,0.94)";
+
+      const acc: Rgb = parseCssColor(accCss) ?? [201, 167, 255];
+      const hot: Rgb = parseCssColor(hotCss) ?? [251, 113, 133];
+      const low: Rgb = parseCssColor(bgCss) ?? [14, 11, 23];
 
       const {
         meters: m,
@@ -94,25 +132,54 @@ export function AsciiCanvas({
       stateRef.current = stepAsciiState(stateRef.current, input);
       const state = stateRef.current;
 
-      // Peak-hold per bin (decay ~0.95 per frame la 60fps).
-      const peaks = peaksRef.current;
-      if (spec.length > 0) {
-        if (peaks.length !== spec.length) {
-          peaks.fill(0);
-          peaks.length = spec.length;
+      // Spectrogramă: adaugă o coloană nouă la fiecare cadru de telemetrie.
+      const hist = (historyRef.current ??= newHistory());
+      let dirtySpectrum = false;
+      if (spec.length > 0 && spec !== hist.lastSpectrum) {
+        const col = hist.columns[hist.head];
+        for (let b = 0; b < BINS; b++) {
+          const srcIndex =
+            spec.length === BINS
+              ? b
+              : Math.min(spec.length - 1, Math.floor((b / BINS) * spec.length));
+          const raw = spec[srcIndex];
+          col[b] = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0;
         }
-        const decay = advance ? Math.pow(0.95, dt * 60) : 0.8;
-        for (let i = 0; i < spec.length; i++) {
-          const raw = spec[i];
-          const level = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0;
-          const prev = Number.isFinite(peaks[i]) ? peaks[i] : 0;
-          const decayed = prev * decay;
-          peaks[i] = level >= decayed ? level : decayed;
+        hist.head = (hist.head + 1) % HIST_COLS;
+        hist.count = Math.min(HIST_COLS, hist.count + 1);
+        hist.lastSpectrum = spec;
+        dirtySpectrum = true;
+      }
+      const paletteKey = `${accCss}|${hotCss}|${bgCss}`;
+      const paletteChanged = paletteKey !== hist.lastPaletteKey;
+      if (paletteChanged) hist.lastPaletteKey = paletteKey;
+
+      if (histCtx && (dirtySpectrum || paletteChanged || !hist.image)) {
+        const palette = buildHeatPalette(low, acc, hot, 256);
+        if (!hist.image) hist.image = histCtx.createImageData(HIST_COLS, BINS);
+        const data = hist.image.data;
+        for (let x = 0; x < HIST_COLS; x++) {
+          const age = HIST_COLS - 1 - x;
+          const valid = age < hist.count;
+          const colIndex =
+            ((hist.head - 1 - age) % HIST_COLS + HIST_COLS) % HIST_COLS;
+          const column = hist.columns[colIndex];
+          for (let bin = 0; bin < BINS; bin++) {
+            const y = BINS - 1 - bin; // 20 Hz jos, 20 kHz sus
+            const off = (y * HIST_COLS + x) * 4;
+            const raw = valid ? column[bin] : 0;
+            const lv = Math.round(Math.pow(raw, 0.7) * 255) * 3;
+            data[off] = palette[lv];
+            data[off + 1] = palette[lv + 1];
+            data[off + 2] = palette[lv + 2];
+            data[off + 3] = 255;
+          }
         }
+        histCtx.putImageData(hist.image, 0, 0);
       }
 
       ctx.clearRect(0, 0, width, height);
-      ctx.fillStyle = bgDeep;
+      ctx.fillStyle = bgCss;
       ctx.fillRect(0, 0, width, height);
 
       ctx.font = '11px "IBM Plex Mono", ui-monospace, monospace';
@@ -120,66 +187,64 @@ export function AsciiCanvas({
       const charW = ctx.measureText("M").width || 6.6;
       const lineH = 11.5;
 
-      // Coloana stângă: planeta ASCII (44x10) + readout pe 4 linii
+      // Stânga: planeta ASCII (44x10)
       const planetRows = 10;
       const planetCols = 44;
       const planet = renderPlanetGrid(state, input, planetCols, planetRows);
       const planetTop = Math.max(4, (height - planetRows * lineH) / 2);
-      ctx.fillStyle = m.is_recording ? hot : ai ? pos : acc;
+      ctx.fillStyle = m.is_recording ? hotCss : ai ? posCss : accCss;
       planet.forEach((line, i) => {
         ctx.fillText(line, 10, planetTop + i * lineH);
       });
 
-      if (width < planetCols * charW + 60) return;
+      if (width < planetCols * charW + 70) return;
 
+      // Readout pe 4 linii
       const readoutLines = renderReadout(state, input).split("\n");
-      const readoutX = 10 + planetCols * charW + 14;
+      const readoutX = 10 + planetCols * charW + 12;
       const readoutWidth = Math.max(
         ...readoutLines.map((line) => ctx.measureText(line).width),
       );
       const readoutTop = (height - readoutLines.length * lineH) / 2;
-      ctx.fillStyle = fg2;
+      ctx.fillStyle = fg2Css;
       readoutLines.forEach((line, i) => {
         ctx.fillText(line, readoutX, readoutTop + i * lineH);
       });
 
-      // Dreapta: spectrul FFT real pe 64 bins (până la 2 coloane/bin), 12 rânduri + axă Hz
-      const spectrumX = readoutX + readoutWidth + 14;
+      // Dreapta: spectrogramă waterfall reală + axă verticală Hz
+      const axisW = 30;
+      const spectrumX = readoutX + readoutWidth + 12 + axisW;
       const available = width - spectrumX - 10;
-      if (available < charW * 16) return;
-      const spectrumCols = Math.min(128, Math.floor(available / charW));
-      const spectrumRows = 12;
-      const specLines = renderSpectrumGrid(
-        state,
-        input,
-        spectrumCols,
-        spectrumRows,
-        peaks,
-      );
-      const specTop = Math.max(4, (height - spectrumRows * lineH - 12) / 2);
-      ctx.fillStyle = m.is_recording ? hot : acc;
-      specLines.forEach((line, i) => {
-        ctx.fillText(line, spectrumX, specTop + i * lineH);
-      });
+      if (available < 120) return;
+      const specTop = 10;
+      const specH = height - 20;
 
-      // Axa de frecvențe sub bare (aceeași scală log ca analizorul: 20 Hz–20 kHz)
-      const axisY = specTop + spectrumRows * lineH + 1;
-      const axisW = spectrumCols * charW;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(
+        offscreen,
+        0,
+        0,
+        HIST_COLS,
+        BINS,
+        spectrumX,
+        specTop,
+        available,
+        specH,
+      );
+
+      ctx.strokeStyle = "rgba(128,128,128,0.35)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(spectrumX + 0.5, specTop + 0.5, available - 1, specH - 1);
+
       ctx.font = '9px "IBM Plex Mono", ui-monospace, monospace';
-      ctx.fillStyle = fg2;
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = fg2Css;
       for (const tick of SPECTRUM_TICKS) {
-        const col = frequencyToColumn(tick.hz, spectrumCols);
+        const y = specTop + frequencyToY(tick.hz, specH);
         const labelW = ctx.measureText(tick.label).width;
-        const x = Math.min(
-          spectrumX + axisW - labelW,
-          Math.max(spectrumX, spectrumX + col * charW - labelW / 2),
-        );
-        ctx.fillText(tick.label, x, axisY);
+        const clampedY = Math.max(specTop + 5, Math.min(specTop + specH - 5, y));
+        ctx.fillText(tick.label, spectrumX - 5 - labelW, clampedY);
       }
-      ctx.fillStyle = fg2;
-      ctx.globalAlpha = 0.35;
-      ctx.fillRect(spectrumX, axisY - 1, axisW, 1);
-      ctx.globalAlpha = 1;
     };
 
     const loop = (now: number) => {
@@ -236,6 +301,7 @@ export function AsciiCanvas({
       document.removeEventListener("visibilitychange", onVisibility);
       media.removeEventListener("change", onMotionChange);
       observer.disconnect();
+      offscreenRef.current = null;
     };
   }, []);
 
@@ -248,7 +314,7 @@ export function AsciiCanvas({
       <canvas
         ref={canvasRef}
         className="block h-full w-full"
-        aria-label="ASCII FFT Spectrum & Waveform Visualizer"
+        aria-label="ASCII planet, FFT spectrogram and loudness readout"
       />
     </div>
   );
