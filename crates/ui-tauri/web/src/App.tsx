@@ -6,6 +6,7 @@ import { MenuBar, type AppTheme } from "./components/MenuBar";
 import { Mixer } from "./components/Mixer";
 import { Playlist, type PlaylistSelection } from "./components/Playlist";
 import { Rack } from "./components/Rack";
+import { SaturnVisualizer } from "./components/SaturnVisualizer";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { Transport } from "./components/Transport";
 import { telemetrySnapshot, useMeterFlag, useTelemetry } from "./hooks/useTelemetry";
@@ -732,15 +733,20 @@ export function App() {
               void dispatch({ SetTrackOrder: [id, order] });
             }}
             mixerSlot={
-              <Mixer
-                tracks={project.tracks}
-                selectedTrackId={selectedTrack?.id ?? 0}
-                onSelectTrack={setSelectedTrackId}
-                onGainDb={handleGainDb}
-                onMute={handleToggleMute}
-                onSolo={handleToggleSolo}
-                onSend={handleSend}
-              />
+              <div className="flex h-full min-h-0 w-full">
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <Mixer
+                    tracks={project.tracks}
+                    selectedTrackId={selectedTrack?.id ?? 0}
+                    onSelectTrack={setSelectedTrackId}
+                    onGainDb={handleGainDb}
+                    onMute={handleToggleMute}
+                    onSolo={handleToggleSolo}
+                    onSend={handleSend}
+                  />
+                </div>
+                <SaturnVisualizer bpm={project.bpm} />
+              </div>
             }
           />
         </div>
