@@ -24,3 +24,7 @@ Fișierele conțin perechi stereo intercalate, float64 little-endian. Inputul fi
 | Spiral2 | Rust vs Airwindows at 48 kHz, Input 80%, Highpass 30%, Presence 50%, Output 90%, Wet 75% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. |
 | Spiral2 | Semnal 9 kHz, bin 21 kHz | Amplitudine peste 0,01 la 48 kHz și sub 0,0001 la 96 kHz | Armonica a treia de 27 kHz se repliază la 21 kHz la 48 kHz. |
 | ToTape6 | Rust vs Airwindows at 48 kHz, Input +3 dB, Soften 50%, Head Bump 70%, Flutter 25%, Output 0 dB, Wet 85% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Flutter-ul este o întârziere variabilă aplicată semnalului wet. |
+
+## Benchmark de catalog
+
+`cargo run -p dsp --example bench_plugin_catalog --release --locked` măsoară procesarea unei instanțe stereo per plugin, 96.000 de cadre la 48 kHz, cu parametrii de catalog implicit. În rularea locală, 19 pluginuri au folosit 0,076–0,739% dintr-un nucleu. Pitch Correct a folosit 11,690%, peste ținta orientativă de 5%, și a raportat 1023 de eșantioane de latență. Testul de integrare `compensation_aligns_dry_audio_with_a_delayed_track` verifică alinierea unei piste dry cu această latență.
