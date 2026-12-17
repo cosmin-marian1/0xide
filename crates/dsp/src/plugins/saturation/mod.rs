@@ -35,3 +35,6 @@ mod density2;
 mod spiral2;
 pub(crate) use density2::Density2Plugin;
 pub(crate) use spiral2::Spiral2Plugin;
+
+mod totape6;
+pub(crate) use totape6::ToTape6Plugin;

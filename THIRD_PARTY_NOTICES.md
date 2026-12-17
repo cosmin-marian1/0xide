@@ -2,8 +2,8 @@
 
 ## Airwindows
 
-The PurestDrive, DeBess, Compresaturator, Tube2, Density2 and Spiral2 DSP include code adapted from the Airwindows LinuxVST implementation.
-PurestDrive, DeBess, Compresaturator, Tube2, Density2 and Spiral2 source copyright (c) 2016 airwindows / Chris Johnson.
+The PurestDrive, DeBess, Compresaturator, Tube2, Density2, Spiral2 and ToTape6 DSP include code adapted from the Airwindows LinuxVST implementation.
+PurestDrive, DeBess, Compresaturator, Tube2, Density2, Spiral2 and ToTape6 source copyright (c) 2016 airwindows / Chris Johnson.
 
 The Airwindows project license follows.
 

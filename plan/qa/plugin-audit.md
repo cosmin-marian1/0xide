@@ -23,3 +23,4 @@ Fișierele conțin perechi stereo intercalate, float64 little-endian. Inputul fi
 | Density2 | Rust vs Airwindows at 48 kHz, Density 60%, Highpass 25%, Output 85%, Wet 75% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. |
 | Spiral2 | Rust vs Airwindows at 48 kHz, Input 80%, Highpass 30%, Presence 50%, Output 90%, Wet 75% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. |
 | Spiral2 | Semnal 9 kHz, bin 21 kHz | Amplitudine peste 0,01 la 48 kHz și sub 0,0001 la 96 kHz | Armonica a treia de 27 kHz se repliază la 21 kHz la 48 kHz. |
+| ToTape6 | Rust vs Airwindows at 48 kHz, Input +3 dB, Soften 50%, Head Bump 70%, Flutter 25%, Output 0 dB, Wet 85% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Flutter-ul este o întârziere variabilă aplicată semnalului wet. |

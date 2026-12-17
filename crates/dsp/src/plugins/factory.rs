@@ -8,7 +8,7 @@ use shared::plugins::{
     clamp_params, default_params, descriptor, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
     PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS, PLUGIN_KIND_DENSITY2,
     PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_SPIRAL2,
-    PLUGIN_KIND_TUBE2, PLUGIN_KIND_VARIMU,
+    PLUGIN_KIND_TOTAPE6, PLUGIN_KIND_TUBE2, PLUGIN_KIND_VARIMU,
 };
 
 use super::dynamics::{
@@ -17,7 +17,9 @@ use super::dynamics::{
 use super::tonal::BaxandallPlugin;
 
 use super::pitch::PitchCorrectPlugin;
-use super::saturation::{Density2Plugin, PurestDrivePlugin, Spiral2Plugin, Tube2Plugin};
+use super::saturation::{
+    Density2Plugin, PurestDrivePlugin, Spiral2Plugin, ToTape6Plugin, Tube2Plugin,
+};
 use super::{DspPlugin, PluginMeter};
 
 struct PlaceholderPlugin {
@@ -92,6 +94,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_TUBE2 => Box::new(Tube2Plugin::new()),
         PLUGIN_KIND_DENSITY2 => Box::new(Density2Plugin::new()),
         PLUGIN_KIND_SPIRAL2 => Box::new(Spiral2Plugin::new()),
+        PLUGIN_KIND_TOTAPE6 => Box::new(ToTape6Plugin::new()),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
     plugin.set_params(&clamped);
