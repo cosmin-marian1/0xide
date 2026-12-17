@@ -239,7 +239,7 @@ export function Rack({
 
       {/* Corp: listă verticală plugin-uri (drag & drop) + sumar plugin selectat */}
       <div className="flex min-h-0 flex-1 gap-2.5">
-        <div className="glass-deep flex w-64 shrink-0 flex-col gap-1 overflow-y-auto rounded p-2">
+        <div className="glass-deep flex w-64 shrink-0 flex-col gap-0.5 overflow-y-auto rounded p-2">
           {visibleIds.map((devId) => {
             const meta = DEVICE_META[devId];
             const enabled = track.device_enabled[devId] ?? true;
@@ -284,7 +284,7 @@ export function Rack({
                   setDropTarget(null);
                 }}
                 onClick={() => openPlugin(devId)}
-                className={`relative flex cursor-pointer items-center justify-between gap-1 rounded border px-2 py-1.5 transition-colors ${
+                className={`relative flex cursor-pointer items-center justify-between gap-1 rounded border px-2 py-1 transition-colors ${
                   isSelected
                     ? "border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--fg)]"
                     : "border-transparent text-[var(--fg-2)] hover:bg-[var(--glass-hover)]"
