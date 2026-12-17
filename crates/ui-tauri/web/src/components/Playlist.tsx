@@ -130,6 +130,11 @@ export function Playlist({
     : 0;
   const firstBar = Math.max(0, Math.floor(visibleLeft / barPx));
   const lastBar = Math.min(barCount - 1, Math.ceil(visibleRight / barPx));
+  const snapDivisions = snap === "1/16" ? 16 : snap === "1/8" ? 8 : snap === "beat" ? 4 : 1;
+  const gridDivisions = barPx / snapDivisions >= 14 ? snapDivisions : barPx / 4 >= 14 ? 4 : 1;
+  const gridStep = barPx / gridDivisions;
+  const firstGridLine = Math.max(0, Math.ceil(visibleLeft / gridStep));
+  const lastGridLine = Math.floor(visibleRight / gridStep);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -293,6 +298,23 @@ export function Playlist({
             })}
           </div>
 
+          <div
+            className="pointer-events-none absolute top-6 bottom-0"
+            style={{ left: visibleLeft, width: visibleWidth }}
+            aria-hidden="true"
+          >
+            {Array.from({ length: Math.max(0, lastGridLine - firstGridLine + 1) }, (_, index) => {
+              const tick = firstGridLine + index;
+              return (
+                <span
+                  key={tick}
+                  className={`absolute inset-y-0 w-px bg-[var(--edge)] ${tick % gridDivisions === 0 ? "" : "opacity-45"}`}
+                  style={{ left: Math.round(tick * gridStep) - visibleLeft }}
+                />
+              );
+            })}
+          </div>
+
           {/* Track lanes */}
           {tracks.map((track) => (
             <div
@@ -319,16 +341,6 @@ export function Playlist({
               }}
               className="relative h-16 border-b border-[var(--edge)]"
             >
-              {/* Viewport-bounded bar grid (never exceeds viewport width) */}
-              <div
-                className="pointer-events-none absolute top-0 bottom-0"
-                style={{
-                  left: visibleLeft,
-                  width: visibleWidth,
-                  backgroundImage: `repeating-linear-gradient(to right, var(--edge) 0, var(--edge) 1px, transparent 1px, transparent ${barPx}px)`,
-                  backgroundPosition: `${-(visibleLeft % barPx)}px 0`,
-                }}
-              />
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
                 const canTrim = track.clips.length === 1;
