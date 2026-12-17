@@ -101,8 +101,8 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
         onPointerCancel={(event) => finishDrag(event.pointerId, false)}
         onLostPointerCapture={(event) => finishDrag(event.pointerId, false)}
       >
-        <text x={3} y={-2} fill="var(--positive)" fontSize="7.5">Spectru master</text>
-        <text x={WIDTH - 3} y={-2} textAnchor="end" fill="var(--acc)" fontSize="7.5">EQ pistă</text>
+        <text x={3} y={-2} fill="var(--positive)" fontSize="7.5">Spectru master (dBFS)</text>
+        <text x={WIDTH - 3} y={-2} textAnchor="end" fill="var(--acc)" fontSize="7.5">EQ pistă (dB)</text>
         {FREQ_TICKS.map((frequency) => {
           const x = frequencyX(frequency);
           return (
@@ -123,8 +123,6 @@ export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProp
             </g>
           );
         })}
-        <text x={-24} y={HEIGHT + 12} fill="var(--fg-2)" fontSize="7.5">dBFS</text>
-        <text x={WIDTH + 7} y={HEIGHT + 12} fill="var(--fg-2)" fontSize="7.5">dB</text>
         {EQ_TICKS.map((db) => (
           <text key={db} x={WIDTH + 5} y={gainY(db) + 3} fill="var(--acc)" fontSize="8">
             {db > 0 ? `+${db}` : db}
