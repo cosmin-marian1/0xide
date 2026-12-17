@@ -444,13 +444,11 @@ impl AiMixer {
 
         let project_json = serde_json::to_string(&req.project)
             .map_err(|err| AiError::ParseJson(err.to_string()))?;
-        let mut messages = Vec::with_capacity(req.messages.len() + 2);
+        let mut messages = Vec::with_capacity(req.messages.len() + 5);
         messages.push(ChatMessage::new("system", CHAT_SYSTEM_PROMPT));
-        messages.push(ChatMessage::new(
-            "system",
-            plugin_catalog_prompt_summary(),
-        ));
+        messages.push(ChatMessage::new("system", plugin_catalog_prompt_summary()));
         messages.push(ChatMessage::new("system", MIX_RECIPES_PROMPT));
+        messages.push(ChatMessage::new("system", ai_skills_prompt()));
         messages.push(ChatMessage::new(
             "system",
             format!("Current 0xide project state (authoritative JSON): {project_json}"),
@@ -1540,6 +1538,8 @@ mod tests {
         let body = &raw_request[body_start..];
         assert!(!body.contains("secret-test-key"));
         assert!(body.contains("Current 0xide project state"));
+        assert!(body.contains("AI SKILLS LIBRARY"));
+        assert!(body.contains("SKILL: mixing-workflow"));
         assert!(body.contains("Beat"));
         assert!(
             !body.contains("\"temperature\""),
@@ -1735,6 +1735,37 @@ CRITICAL EXECUTION RULES:
 - Keep 3-7 plugins per track; explain the main choices in 1-3 short sentences in "reply". Return valid JSON only.
 "#;
 
+/// Embedded music-production skills supplied to the conversational AI.
+pub const AI_SKILLS: &[(&str, &str)] = &[
+    (
+        "mixing-workflow",
+        include_str!("../skills/mixing-workflow.md"),
+    ),
+    ("vocal-mix", include_str!("../skills/vocal-mix.md")),
+    (
+        "hiphop-trap-mix",
+        include_str!("../skills/hiphop-trap-mix.md"),
+    ),
+    (
+        "mastering-delivery",
+        include_str!("../skills/mastering-delivery.md"),
+    ),
+];
+
+/// Builds the system message with the embedded skills library.
+pub fn ai_skills_prompt() -> String {
+    let mut out = String::from(
+        "AI SKILLS LIBRARY (reference guidance; the catalog, project state, mix recipes and execution rules above take precedence when they are more specific):\n",
+    );
+    for (name, body) in AI_SKILLS {
+        out.push_str("\n\n===== SKILL: ");
+        out.push_str(name);
+        out.push_str(" =====\n");
+        out.push_str(body);
+    }
+    out
+}
+
 /// Concise catalog summary of the 0xide Plugin Suite for AI system prompts.
 pub fn plugin_catalog_prompt_summary() -> String {
     let mut out = String::from(
@@ -1868,6 +1899,21 @@ pub fn validate_plugin_params(kind: u16, params: &[f32]) -> Result<Vec<f32>, Str
 #[cfg(test)]
 mod plugin_suite_ai_tests {
     use super::*;
+
+    #[test]
+    fn skills_library_covers_mix_vocal_trap_and_mastering() {
+        assert_eq!(AI_SKILLS.len(), 4);
+        let prompt = ai_skills_prompt();
+        for (name, body) in AI_SKILLS {
+            assert!(!body.trim().is_empty(), "skill {name} must not be empty");
+            assert!(prompt.contains(&format!("SKILL: {name}")));
+        }
+        assert!(prompt.contains("DeBess"));
+        assert!(prompt.contains("Pressure5"));
+        assert!(prompt.contains("trap"));
+        assert!(prompt.contains("-14 LUFS"));
+        assert!(prompt.contains("-1 dBTP"));
+    }
 
     #[test]
     fn catalog_summary_lists_all_twenty_plugins() {
