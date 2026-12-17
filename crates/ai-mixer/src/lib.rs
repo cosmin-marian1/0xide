@@ -450,6 +450,7 @@ impl AiMixer {
             "system",
             plugin_catalog_prompt_summary(),
         ));
+        messages.push(ChatMessage::new("system", MIX_RECIPES_PROMPT));
         messages.push(ChatMessage::new(
             "system",
             format!("Current 0xide project state (authoritative JSON): {project_json}"),
@@ -1673,6 +1674,63 @@ impl AiMixer {
     }
 }
 
+/// Named instruction sets / recipes for the AI mixing assistant. They give
+/// weaker models (e.g. mini/flash tiers) concrete plugin chains, values and
+/// JSON action patterns for full mixes instead of vague parameter tweaks.
+pub const MIX_RECIPES_PROMPT: &str = r#"MIX RECIPES / INSTRUCTION SETS (use as playbooks; adapt values to analysis and user request, but keep these chains/values as strong defaults; use EXACT kinds and param keys from the catalog):
+
+1) FULL VOCAL CHAIN — default when user asks for "full mix", "vocal mix", "mix my vocal", "make it sound pro":
+   Order: Pitch Correct (only if off-key) -> DeBess -> Baxandall/EQ tone -> Air3 -> Pressure5 -> ButterComp2 (optional second serial comp) -> PurestDrive/Tube2 -> kPlate140 (blend 25%) -> optional TapeDelay2 (blend 22%) / ADT (blend 40%).
+   Example actions for a vocal track (use actual track id, e.g. 1):
+   [
+     {"op":"add_plugin","track":1,"kind":104,"params":{"intense":70,"sharp":45,"depth":35,"filter":60,"sense":0}},
+     {"op":"add_plugin","track":1,"kind":114,"params":{"bass_db":-1.0,"treble_db":1.5,"bass_frequency_hz":120,"treble_frequency_hz":8000,"output_db":0}},
+     {"op":"add_plugin","track":1,"kind":112,"params":{"air":55,"gnd":50}},
+     {"op":"add_plugin","track":1,"kind":101,"params":{"pressure":45,"speed":35,"mewines":65,"paw_claw":50,"output":45,"dry_wet":100}},
+     {"op":"add_plugin","track":1,"kind":103,"params":{"compress":40,"output":48,"dry_wet":100}},
+     {"op":"add_plugin","track":1,"kind":107,"params":{"drive":25}},
+     {"op":"add_plugin","track":1,"kind":115,"params":{"decay":50,"pre_delay_ms":12,"damping":50,"low_cut_hz":150,"high_cut_hz":9000,"drive":5,"mix":25}}
+   ]
+   If the vocal sounds dull add Air3 or Exciter; if harsh add DeBess/MultibandComp; if boomy cut bass with Baxandall or MultibandComp; if pitchy add kind 100 Pitch Correct with {"key_root":0,"scale":1,"retune_speed":0.5,"humanize":0.15,"flex_tune":0.25,"strength":1.0,"formant_preserve":1.0,"consonant_preserve":0.75,"mix":100}.
+
+2) BEAT / INSTRUMENTAL CHAIN — when user asks to mix the beat/instrumental or full song:
+   Order: MultibandComp (control lows/mids/highs) -> ButterComp2 (glue) -> ToTape6 or PurestDrive (warmth/tape) -> Baxandall/Air3 (tone).
+   Example actions (track 0):
+   [
+     {"op":"add_plugin","track":0,"kind":106,"params":{"low_crossover_hz":140,"high_crossover_hz":4500,"low_threshold_db":-30,"low_ratio":3,"low_attack_ms":15,"low_release_ms":180,"low_makeup_db":1,"mid_threshold_db":-26,"mid_ratio":2.5,"mid_attack_ms":10,"mid_release_ms":140,"mid_makeup_db":1,"high_threshold_db":-24,"high_ratio":3,"high_attack_ms":4,"high_release_ms":100,"high_makeup_db":0.5,"mix":100}},
+     {"op":"add_plugin","track":0,"kind":103,"params":{"compress":35,"output":48,"dry_wet":100}},
+     {"op":"add_plugin","track":0,"kind":109,"params":{"input_db":4,"soften":45,"head_bump":60,"flutter":18,"output_db":-1,"mix":100}},
+     {"op":"add_plugin","track":0,"kind":114,"params":{"bass_db":1.5,"treble_db":1.0,"bass_frequency_hz":120,"treble_frequency_hz":8000,"output_db":0}}
+   ]
+
+3) RAP / TRAP VOCAL — aggressive, upfront, dense:
+   DeBess -> Pressure5 -> Compresaturator -> Spiral2 -> ADT/ChorusEnsemble (width) -> TapeDelay2 (short rhythmic throw, mix 22%).
+   Values: DeBess {"intense":75,"sharp":50,"depth":35,"filter":60,"sense":0}; Pressure5 {"pressure":55,"speed":45,"mewines":70,"paw_claw":55,"output":43,"dry_wet":100}; Compresaturator {"drive_db":7,"clamp":60,"expand":1250,"output":88,"mix":100}; Spiral2 {"input":65,"highpass":15,"presence":55,"output":90,"mix":90}; ADT {"delay_ms":28,"detune_cents":10,"wow":20,"flutter":12,"stereo_width":70,"mix":35}; TapeDelay2 {"sync":1,"subdivision":1,"feedback":22,"drive":25,"wow_flutter":16,"low_cut_hz":150,"high_cut_hz":6000,"stereo_mode":1,"mix":22}.
+
+4) POP / BALLAD VOCAL — smooth, warm, spacious:
+   DeBess -> ButterComp2 -> VariMu -> Tube2 -> Verbity2 -> optional ChorusEnsemble.
+   Values: ButterComp2 {"compress":45,"output":48,"dry_wet":100}; VariMu {"intensity":45,"speed":40,"output":90,"dry_wet":100}; Tube2 {"input":60,"tube":45}; Verbity2 {"room_size":50,"decay":55,"damping":50,"pre_delay_ms":15,"low_cut_hz":150,"high_cut_hz":9000,"width":100,"mix":25}; ChorusEnsemble {"rate_hz":0.8,"depth_ms":4,"delay_ms":14,"voices":3,"stereo_width":75,"mix":35}.
+
+5) PODCAST / SPOKEN WORD:
+   DeBess -> ButterComp2 -> MultibandComp (gentle) -> Exciter -> Baxandall.
+   Values: DeBess {"intense":55,"sharp":45,"depth":30,"filter":55,"sense":0}; ButterComp2 {"compress":55,"output":48,"dry_wet":100}; Exciter {"freq":60,"excite":25}; Baxandall {"bass_db":-1,"treble_db":1.5,"bass_frequency_hz":120,"treble_frequency_hz":8000,"output_db":0}.
+
+6) TARGETED FIXES (when user names a single issue):
+   - harsh/sibilant vocal -> kind 104 DeBess (intense 70, sharp 45, depth 35) + optional 106 MultibandComp (high band -28 dB threshold, ratio 4)
+   - thin/dull vocal -> 112 Air3 {"air":60,"gnd":50} + 113 Exciter {"freq":65,"excite":30}
+   - muddy/boomy vocal -> 114 Baxandall {"bass_db":-2.5,"treble_db":0.5} or 106 MultibandComp low band threshold -32 ratio 4
+   - uneven dynamics -> 101 Pressure5 or 103 ButterComp2 or 105 Compresaturator with the values above
+   - needs space/hall -> 115 kPlate140 or 116 Verbity2 (mix 25%) ; slap/echo -> 117 TapeDelay2 (mix 22%)
+   - wide backing vocal/double -> 118 ChorusEnsemble (mix 35%) or 119 ADT (mix 40%)
+   - out-of-tune vocal -> 100 Pitch Correct (values above)
+
+CRITICAL EXECUTION RULES:
+- When user asks for a full mix or "mix my song", emit actions for BOTH Beat (track 0) and Vocal (track 1) (or actual track ids/names in project state), using recipe 2 for Beat and recipe 1/3/4 for Vocal; do not only tweak legacy VocalChainParams.
+- Check track.plugins in the project state first: if the same kind is already present on that track, use set_plugin_params on its instance id instead of adding a duplicate (serial comps should be different kinds like Pressure5 + ButterComp2).
+- Prefer params as named objects (key -> number); always include concrete musical values, never neutral mix=0 or dry_wet=0, never leave params empty for effect plugins when a starter is listed.
+- Keep 3-7 plugins per track; explain the main choices in 1-3 short sentences in "reply". Return valid JSON only.
+"#;
+
 /// Concise catalog summary of the 0xide Plugin Suite for AI system prompts.
 pub fn plugin_catalog_prompt_summary() -> String {
     let mut out = String::from(
@@ -1818,6 +1876,22 @@ mod plugin_suite_ai_tests {
         assert_eq!(summary.lines().count(), 41);
         assert!(CHAT_SYSTEM_PROMPT.contains("add_plugin"));
         assert!(CHAT_SYSTEM_PROMPT.contains("set_plugin_params"));
+    }
+
+    #[test]
+    fn recipes_prompt_mentions_all_key_recipes_and_plugins() {
+        assert!(MIX_RECIPES_PROMPT.contains("FULL VOCAL CHAIN"));
+        assert!(MIX_RECIPES_PROMPT.contains("BEAT / INSTRUMENTAL CHAIN"));
+        assert!(MIX_RECIPES_PROMPT.contains("add_plugin"));
+        assert!(MIX_RECIPES_PROMPT.contains("MultibandComp"));
+        assert!(MIX_RECIPES_PROMPT.contains("kPlate140"));
+        assert!(MIX_RECIPES_PROMPT.contains("TapeDelay2"));
+        // Spatial insert defaults must stay usable as inserts (not 100% wet).
+        let plate = shared::plugins::recommended_start_params(
+            shared::plugins::PLUGIN_KIND_KPLATE140,
+        )
+        .unwrap();
+        assert!(plate[6] < 50.0);
     }
 
     #[test]
