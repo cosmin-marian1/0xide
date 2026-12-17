@@ -4,7 +4,7 @@ use ai_mixer::AiMixer;
 use serde_json::{json, Value};
 use shared::{
     AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, EngineCommand, MeterSnapshot,
-    TrackId,
+    TrackId, VocalChainParams,
 };
 use tauri::{ipc::Channel, State};
 
