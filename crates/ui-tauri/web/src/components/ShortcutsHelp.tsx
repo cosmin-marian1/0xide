@@ -6,12 +6,13 @@ interface ShortcutsHelpProps {
 }
 
 const SHORTCUTS = [
-  ["Space", "Play / Stop"],
+  ["Space", "Play / Stop (cu loop pe selecția activă)"],
   ["R", "Start / Stop Record"],
   ["M", "Mute pista selectată"],
   ["S", "Solo pista selectată"],
   ["B", "Toggle bypass FX pe pista selectată"],
-  ["Del", "Curăță clip pe pista selectată"],
+  ["Shift+Drag", "Selectează interval pe pistă (sau modul Select)"],
+  ["Del", "Șterge selecția sau clipul pistei selectate"],
   ["Ctrl+Z", "Undo"],
   ["Ctrl+Shift+Z", "Redo"],
   ["Ctrl+K", "Paletă de comenzi"],

@@ -1,17 +1,44 @@
-import { Plus, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import {
+  Play,
+  Plus,
+  Scissors,
+  SplitSquareHorizontal,
+  SquareDashedMousePointer,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
+
+export interface PlaylistSelection {
+  trackId: TrackId;
+  startSec: number;
+  endSec: number;
+}
 
 interface PlaylistProps {
   tracks: TrackSnapshot[];
   bpm: number;
   playheadSec: number;
+  isPlaying: boolean;
   selectedTrackId: TrackId;
+  selection: PlaylistSelection | null;
   clipPeaksByKey: Record<string, number[]>;
   liveWaveform: WaveformPeaks | null | undefined;
   onSelectTrack: (id: TrackId) => void;
+  onSelectionChange: (selection: PlaylistSelection | null) => void;
+  onPlaySelection: (startSec: number) => void;
+  onDeleteRange: (trackId: TrackId, startSec: number, endSec: number) => void;
   onAddTrack: () => void;
   onImport: () => void;
   onRemoveTrack: (id: TrackId) => void;
@@ -89,10 +116,15 @@ export function Playlist({
   tracks,
   bpm,
   playheadSec,
+  isPlaying,
   selectedTrackId,
+  selection,
   clipPeaksByKey,
   liveWaveform,
   onSelectTrack,
+  onSelectionChange,
+  onPlaySelection,
+  onDeleteRange,
   onAddTrack,
   onImport,
   onRemoveTrack,
@@ -106,12 +138,19 @@ export function Playlist({
 }: PlaylistProps) {
   const [pxPerSec, setPxPerSec] = useState(56);
   const [snap, setSnap] = useState<SnapMode>("beat");
+  const [tool, setTool] = useState<"move" | "select">("move");
   const [dragClip, setDragClip] = useState<{ clipId: ClipId; offsetSec: number } | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(1200);
   const [trackHeaderWidth, setTrackHeaderWidth] = useState(176);
   const viewportRef = useRef<HTMLDivElement>(null);
   const trackHeaderRef = useRef<HTMLDivElement>(null);
+  const dragSelectionRef = useRef<{
+    pointerId: number;
+    trackId: TrackId;
+    anchorSec: number;
+  } | null>(null);
+  const lastLoopSeekRef = useRef(0);
 
   const minDuration = Math.max(32, playheadSec + 2);
   const totalSecs = Math.max(minDuration, ...tracks.flatMap((track) =>
@@ -167,6 +206,86 @@ export function Playlist({
     };
   }, []);
 
+  // Play selected range in loop while playing.
+  useEffect(() => {
+    if (!isPlaying || !selection) return;
+    if (selection.endSec - selection.startSec < 0.03) return;
+    if (playheadSec >= selection.endSec - 0.005) {
+      const now = performance.now();
+      if (now - lastLoopSeekRef.current < 120) return;
+      lastLoopSeekRef.current = now;
+      onSeek(selection.startSec);
+    }
+  }, [isPlaying, playheadSec, selection, onSeek]);
+
+  const secondsAt = (lane: HTMLElement, clientX: number) =>
+    Math.max(0, (clientX - lane.getBoundingClientRect().left) / pxPerSec);
+
+  const handleLanePointerDown = (
+    track: TrackSnapshot,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("button")) return;
+    const clipEl = target.closest("[data-clip='true']");
+    if (clipEl && tool !== "select" && !event.shiftKey) return;
+    const lane = event.currentTarget;
+    const sec = secondsAt(lane, event.clientX);
+    lane.setPointerCapture(event.pointerId);
+    dragSelectionRef.current = {
+      pointerId: event.pointerId,
+      trackId: track.id,
+      anchorSec: sec,
+    };
+    onSelectTrack(track.id);
+    onSelectionChange({ trackId: track.id, startSec: sec, endSec: sec });
+    event.stopPropagation();
+  };
+
+  const handleLanePointerMove = (
+    track: TrackSnapshot,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const drag = dragSelectionRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const sec = secondsAt(event.currentTarget, event.clientX);
+    const startSec = Math.min(drag.anchorSec, sec);
+    const endSec = Math.max(drag.anchorSec, sec);
+    onSelectionChange({ trackId: track.id, startSec, endSec });
+  };
+
+  const handleLanePointerUp = (
+    track: TrackSnapshot,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const drag = dragSelectionRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const lane = event.currentTarget;
+    if (lane.hasPointerCapture(event.pointerId)) {
+      lane.releasePointerCapture(event.pointerId);
+    }
+    dragSelectionRef.current = null;
+    const sec = secondsAt(lane, event.clientX);
+    if (Math.abs(sec - drag.anchorSec) < 0.03) {
+      onSelectionChange(null);
+      onSeek(sec);
+      return;
+    }
+    const startSec = Math.min(drag.anchorSec, sec);
+    const endSec = Math.max(drag.anchorSec, sec);
+    onSelectionChange({ trackId: track.id, startSec, endSec });
+  };
+
+  const handleLanePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragSelectionRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragSelectionRef.current = null;
+  };
+
+  const selectionDuration =
+    selection ? Math.max(0, selection.endSec - selection.startSec) : 0;
+
   return (
     <section className="glass-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--edge)] px-2.5 text-xs">
@@ -179,6 +298,40 @@ export function Playlist({
         </div>
 
         <div className="flex items-center gap-2">
+          {selection && selectionDuration > 0.02 && (
+            <div className="glass-deep flex items-center gap-1 rounded-full py-0.5 pl-2 pr-1 text-[10px] text-[var(--acc)]">
+              <span className="font-mono-num">
+                {selection.startSec.toFixed(2)}s – {selection.endSec.toFixed(2)}s (
+                {selectionDuration.toFixed(2)}s)
+              </span>
+              <button
+                className="daw-btn p-0.5"
+                onClick={() => onPlaySelection(selection.startSec)}
+                title="Redă selecția (Space)"
+                aria-label="Redă selecția"
+              >
+                <Play size={10} />
+              </button>
+              <button
+                className="daw-btn p-0.5"
+                onClick={() => onSelectionChange(null)}
+                title="Deselectează (Esc)"
+                aria-label="Deselectează intervalul"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+          <button
+            className="daw-btn items-center px-2 py-0.5 text-[11px]"
+            data-active={tool === "select"}
+            onClick={() => setTool((t) => (t === "select" ? "move" : "select"))}
+            title="Mod selecție interval: trage pe pistă (sau Shift+drag oricând)"
+            aria-label="Mod selecție interval"
+          >
+            <SquareDashedMousePointer size={12} />
+            Select
+          </button>
           <label className="flex items-center gap-1 text-[11px] text-[var(--fg-2)]">
             Snap
             <select
@@ -226,6 +379,20 @@ export function Playlist({
           </div>
           {tracks.map((track) => {
             const selected = track.id === selectedTrackId;
+            const selForTrack =
+              selection && selection.trackId === track.id ? selection : null;
+            const hasSel = !!selForTrack && selForTrack.endSec - selForTrack.startSec > 0.02;
+            const clipAt = (sec: number) =>
+              track.clips.find(
+                (clip) => sec > clip.start_sec + 0.02 && sec < clip.start_sec + clip.dur_sec - 0.02,
+              );
+            const playheadClip = clipAt(playheadSec);
+            const selectionClip = selForTrack ? clipAt(selForTrack.startSec) : undefined;
+            const splitPoint = playheadClip
+              ? playheadSec
+              : selectionClip && selForTrack
+                ? selForTrack.startSec
+                : null;
             return (
               <div
                 key={track.id}
@@ -255,16 +422,52 @@ export function Playlist({
                   >
                     {track.enabled ? "ON" : "OFF"}
                   </button>
-                  <div className="flex gap-1">
+                  <div className="flex gap-0.5">
                     <button
                       className="daw-btn px-1 py-0 text-[10px]"
+                      disabled={!hasSel || !selForTrack}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onClearClip(track.id);
+                        if (selForTrack) {
+                          onDeleteRange(track.id, selForTrack.startSec, selForTrack.endSec);
+                          onSelectionChange(null);
+                        }
                       }}
-                      title="Curăță clip"
+                      title="Cut: taie intervalul selectat din clip"
+                      aria-label={`Cut selecție ${track.name}`}
                     >
-                      Clr
+                      <Scissors size={10} />
+                    </button>
+                    <button
+                      className="daw-btn px-1 py-0 text-[10px]"
+                      disabled={splitPoint === null}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (splitPoint === null) return;
+                        const clip = clipAt(splitPoint);
+                        if (clip) onSplitClip(track.id, clip.id, splitPoint);
+                      }}
+                      title="Split: împarte clipul la playhead (sau la începutul selecției)"
+                      aria-label={`Split ${track.name}`}
+                    >
+                      <SplitSquareHorizontal size={10} />
+                    </button>
+                    <button
+                      className="daw-btn px-1 py-0 text-[10px]"
+                      disabled={track.clips.length === 0 && !hasSel}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (hasSel && selForTrack) {
+                          onDeleteRange(track.id, selForTrack.startSec, selForTrack.endSec);
+                          onSelectionChange(null);
+                        } else {
+                          onClearClip(track.id);
+                        }
+                      }}
+                      title="Delete: șterge selecția sau clipul de pe pistă"
+                      aria-label={`Delete ${track.name}`}
+                    >
+                      <Trash2 size={10} />
                     </button>
                     {tracks.length > 1 && (
                       <button
@@ -273,9 +476,10 @@ export function Playlist({
                           e.stopPropagation();
                           onRemoveTrack(track.id);
                         }}
-                        title="Șterge pistă"
+                        title="Șterge pista"
+                        aria-label={`Șterge pista ${track.name}`}
                       >
-                        <Trash2 size={10} />
+                        <X size={10} />
                       </button>
                     )}
                   </div>
@@ -328,10 +532,19 @@ export function Playlist({
           </div>
 
           {/* Track lanes */}
-          {tracks.map((track) => (
-            <div
-              key={track.id}
-              onClick={() => onSelectTrack(track.id)}
+          {tracks.map((track) => {
+            const selForTrack =
+              selection && selection.trackId === track.id ? selection : null;
+            const selVisible =
+              !!selForTrack && selForTrack.endSec - selForTrack.startSec > 0.005;
+            return (
+              <div
+                key={track.id}
+                onPointerDown={(e) => handleLanePointerDown(track, e)}
+                onPointerMove={(e) => handleLanePointerMove(track, e)}
+                onPointerUp={(e) => handleLanePointerUp(track, e)}
+                onPointerCancel={handleLanePointerCancel}
+                onClick={() => onSelectTrack(track.id)}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -369,8 +582,13 @@ export function Playlist({
                 return (
                   <div
                     key={clip.id}
-                    draggable
+                    data-clip="true"
+                    draggable={tool === "move"}
                     onDragStart={(event) => {
+                      if (tool !== "move") {
+                        event.preventDefault();
+                        return;
+                      }
                       event.dataTransfer.setData("text/0xide-clip-id", String(clip.id));
                       event.dataTransfer.effectAllowed = "move";
                       const left = event.currentTarget.getBoundingClientRect().left;
@@ -457,8 +675,22 @@ export function Playlist({
                   </div>
                 )}
 
+              {selVisible && selForTrack && (
+                <div
+                  className="pointer-events-none absolute inset-y-0 z-[6] border-x border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_22%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--acc)_28%,transparent)]"
+                  style={{
+                    left: selForTrack.startSec * pxPerSec,
+                    width: Math.max(2, (selForTrack.endSec - selForTrack.startSec) * pxPerSec),
+                  }}
+                  aria-hidden="true"
+                >
+                  <span className="absolute left-0 top-0 h-full w-0.5 -translate-x-1/2 bg-[var(--acc)]" />
+                  <span className="absolute right-0 top-0 h-full w-0.5 translate-x-1/2 bg-[var(--acc)]" />
+                </div>
+              )}
             </div>
-          ))}
+            );
+          })}
 
           {/* Playhead */}
           <div

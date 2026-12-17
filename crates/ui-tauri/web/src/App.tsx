@@ -4,7 +4,7 @@ import { Browser } from "./components/Browser";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { MenuBar } from "./components/MenuBar";
 import { Mixer } from "./components/Mixer";
-import { Playlist } from "./components/Playlist";
+import { Playlist, type PlaylistSelection } from "./components/Playlist";
 import { Rack } from "./components/Rack";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { Transport } from "./components/Transport";
@@ -77,9 +77,18 @@ const clipEdits = new Set([
   "DeleteClipRange", "RemoveTrack", "Undo", "Redo",
 ]);
 
-function PlaylistWithTelemetry(props: Omit<ComponentProps<typeof Playlist>, "playheadSec" | "liveWaveform">) {
+function PlaylistWithTelemetry(
+  props: Omit<ComponentProps<typeof Playlist>, "playheadSec" | "liveWaveform" | "isPlaying">,
+) {
   const { meters, waveform } = useTelemetry();
-  return <Playlist {...props} playheadSec={meters.playhead_sec} liveWaveform={waveform} />;
+  return (
+    <Playlist
+      {...props}
+      playheadSec={meters.playhead_sec}
+      liveWaveform={waveform}
+      isPlaying={meters.is_playing}
+    />
+  );
 }
 
 export function App() {
@@ -88,6 +97,7 @@ export function App() {
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
   const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
+  const [rangeSelection, setRangeSelection] = useState<PlaylistSelection | null>(null);
   const [, setBottomTab] = useState<"rack" | "mixer">("rack");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [inputMonitoring, setInputMonitoring] = useState(false);
@@ -205,9 +215,46 @@ export function App() {
     }
   };
 
+  const handlePlayRange = useCallback(
+    (startSec: number) => {
+      const playing = telemetrySnapshot().meters.is_playing;
+      void (async () => {
+        if (playing) await dispatch("Stop", false);
+        await dispatch({ Seek: startSec }, false);
+        await dispatch("Play", false);
+      })();
+    },
+    [dispatch],
+  );
+
   const handlePlayToggle = useCallback(() => {
-    void dispatch(telemetrySnapshot().meters.is_playing ? "Stop" : "Play", false);
-  }, [dispatch]);
+    const playing = telemetrySnapshot().meters.is_playing;
+    if (playing) {
+      void dispatch("Stop", false);
+      return;
+    }
+    if (rangeSelection && rangeSelection.endSec - rangeSelection.startSec > 0.02) {
+      void dispatch({ Seek: rangeSelection.startSec }, false).then(() =>
+        dispatch("Play", false),
+      );
+    } else {
+      void dispatch("Play", false);
+    }
+  }, [dispatch, rangeSelection]);
+
+  const handleDeleteRange = useCallback(
+    (trackId: TrackId, startSec: number, endSec: number) => {
+      setRangeSelection(null);
+      void dispatch({ DeleteClipRange: [trackId, startSec, endSec] }).then((ok) => {
+        if (ok) {
+          setStatusMsg(
+            `Tăiat interval ${startSec.toFixed(2)}s–${endSec.toFixed(2)}s pe pista #${trackId}`,
+          );
+        }
+      });
+    },
+    [dispatch],
+  );
 
   const handleRecordToggle = useCallback(() => {
     void dispatch(telemetrySnapshot().meters.is_recording ? "StopRecord" : "StartRecord", false);
@@ -399,7 +446,9 @@ export function App() {
       if (e.key === "Escape") {
         if (paletteOpen) setPaletteOpen(false);
         else if (shortcutsOpen) setShortcutsOpen(false);
-        else void dispatch("Stop", false);
+        else if (rangeSelection && !telemetrySnapshot().meters.is_playing) {
+          setRangeSelection(null);
+        } else void dispatch("Stop", false);
         return;
       }
       if (inInput) return;
@@ -419,7 +468,15 @@ export function App() {
           bypass: !selectedTrack.params.bypass,
         });
       } else if (e.key === "Delete" && selectedTrack) {
-        void dispatch({ ClearClip: selectedTrack.id });
+        if (rangeSelection) {
+          handleDeleteRange(
+            rangeSelection.trackId,
+            rangeSelection.startSec,
+            rangeSelection.endSec,
+          );
+        } else {
+          void dispatch({ ClearClip: selectedTrack.id });
+        }
       } else if (e.key === "?") {
         setShortcutsOpen((v) => !v);
       }
@@ -433,7 +490,9 @@ export function App() {
     handleToggleMute,
     handleToggleSolo,
     handleUpdateParams,
+    handleDeleteRange,
     paletteOpen,
+    rangeSelection,
     selectedTrack,
     shortcutsOpen,
   ]);
@@ -580,8 +639,12 @@ export function App() {
             tracks={project.tracks}
             bpm={project.bpm}
             selectedTrackId={selectedTrack?.id ?? 0}
+            selection={rangeSelection}
             clipPeaksByKey={clipPeaksByKey}
             onSelectTrack={setSelectedTrackId}
+            onSelectionChange={setRangeSelection}
+            onPlaySelection={handlePlayRange}
+            onDeleteRange={handleDeleteRange}
             onAddTrack={handleAddTrack}
             onImport={() => void handleImportAudio()}
             onRemoveTrack={handleRemoveTrack}
@@ -605,7 +668,10 @@ export function App() {
             onTrimClip={(track, startSec, endSec) =>
               void dispatch({ SetClipTrim: [track, startSec, endSec] })
             }
-            onClearClip={(id) => void dispatch({ ClearClip: id })}
+            onClearClip={(id) => {
+              setRangeSelection(null);
+              void dispatch({ ClearClip: id });
+            }}
           />
 
 
