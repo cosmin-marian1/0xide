@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiPanel } from "./components/AiPanel";
 import { AsciiCanvas } from "./components/AsciiCanvas";
 import { Browser } from "./components/Browser";
@@ -12,9 +12,13 @@ import { Transport } from "./components/Transport";
 import { useTelemetry } from "./hooks/useTelemetry";
 import {
   defaultVocalChainParams,
+  dismissRecovery,
   fetchProjectSnapshot,
   fetchTrackClips,
+  recoveryAvailable,
+  restoreRecovery,
   sendCommand,
+  writeRecovery,
   type AuxBus,
   type ClipId,
   type EngineCommand,
@@ -71,6 +75,8 @@ export function App() {
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [hasRecovery, setHasRecovery] = useState(false);
+  const autosaveInFlightRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState("Ready");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -101,7 +107,24 @@ export function App() {
 
   useEffect(() => {
     void syncProject();
+    void recoveryAvailable()
+      .then((available) => setHasRecovery(available))
+      .catch(() => {});
   }, [syncProject]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const id = window.setInterval(() => {
+      if (autosaveInFlightRef.current) return;
+      autosaveInFlightRef.current = true;
+      void writeRecovery()
+        .catch(() => {})
+        .finally(() => {
+          autosaveInFlightRef.current = false;
+        });
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [dirty]);
 
   const dispatch = useCallback(
     async (cmd: EngineCommand, markDirty = true) => {
@@ -361,6 +384,47 @@ export function App() {
           }
         }}
       />
+
+      {hasRecovery && (
+        <div
+          className="glass-deep flex h-8 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 text-xs"
+          role="status"
+        >
+          <span className="text-[var(--warn)]">
+            Sesiune recuperabilă găsită în app local data.
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              className="daw-btn py-0.5"
+              data-active="true"
+              onClick={() => {
+                void restoreRecovery()
+                  .then(async () => {
+                    setHasRecovery(false);
+                    setDirty(false);
+                    await syncProject();
+                    setStatusMsg("Sesiune recuperată");
+                  })
+                  .catch((e) =>
+                    setStatusMsg(e instanceof Error ? e.message : String(e)),
+                  );
+              }}
+            >
+              Restore
+            </button>
+            <button
+              className="daw-btn py-0.5"
+              onClick={() => {
+                void dismissRecovery()
+                  .then(() => setHasRecovery(false))
+                  .catch(() => setHasRecovery(false));
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <Transport
         meters={meters}

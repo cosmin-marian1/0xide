@@ -314,6 +314,26 @@ export async function autosaveProject(path: string): Promise<void> {
   await invoke<void>("autosave_project", { path });
 }
 
+export async function recoveryAvailable(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("recovery_available");
+}
+
+export async function writeRecovery(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("write_recovery");
+}
+
+export async function restoreRecovery(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("restore_recovery");
+}
+
+export async function dismissRecovery(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("dismiss_recovery");
+}
+
 export async function runAiMix(
   req: AiEngineerRequest,
 ): Promise<AiEngineerResponse> {
