@@ -5,6 +5,7 @@
 ## Structura `plan/`
 - `RULES.md` — reguli anti-conflict, ownership pe crate-uri, git workflow, protocol `groupchat`.
 - `PLAN.md` — roadmap pe faze (`F0` → `F7`), priorități `P0/P1/P2`, releases `0.2` → `1.0`, proprietari și verificări.
+- `PLAN_PORTARE_PLUGINS.md` — planul de portare a celor 20 de pluginuri vocale (arhitectură, roluri, faze, QA, licențe).
 - `fise/contracts.md` — contractele comune între crate-uri (`shared`) și schema JSON a Inginerului AI.
 - `qa/bugs.md` — probleme găsite la QA, fiecare cu owner.
 
