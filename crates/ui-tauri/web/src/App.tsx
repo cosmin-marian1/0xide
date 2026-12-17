@@ -16,6 +16,7 @@ import {
   dismissRecovery,
   fetchProjectSnapshot,
   fetchTrackClips,
+  isTauriRuntime,
   loadProject,
   openFileDialog,
   recoveryAvailable,
@@ -33,6 +34,7 @@ import {
 } from "./lib/ipc";
 
 function initialProject(): ProjectSnapshot {
+  if (isTauriRuntime()) return { bpm: 128, tracks: [] };
   return {
     bpm: 128,
     tracks: [
@@ -92,7 +94,7 @@ export function App() {
 
   const syncProject = useCallback(async () => {
     const snap = await fetchProjectSnapshot();
-    if (snap && snap.tracks.length > 0) {
+    if (snap) {
       setProject(snap);
       const entries = await Promise.all(
         snap.tracks.map(async (t) => {
@@ -111,7 +113,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void syncProject();
+    void syncProject().catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
     void recoveryAvailable()
       .then((available) => setHasRecovery(available))
       .catch(() => {});
@@ -397,7 +399,7 @@ export function App() {
               } catch (e) {
                 setStatusMsg(e instanceof Error ? e.message : String(e));
               }
-            });
+            }).catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
           } else if (action === "save-project") {
             void saveFileDialog("Save 0xide Project", "project.0x", [
               { name: "0xide Project", extensions: ["0x"] },
@@ -410,7 +412,7 @@ export function App() {
               } catch (e) {
                 setStatusMsg(e instanceof Error ? e.message : String(e));
               }
-            });
+            }).catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
           } else if (action === "export-wav") {
             void saveFileDialog("Export WAV", "export.wav", [
               { name: "WAV Audio", extensions: ["wav"] },
@@ -418,7 +420,7 @@ export function App() {
               if (!path) return;
               void dispatch({ ExportWav: path }, false);
               setStatusMsg(`Export WAV trimis: ${path}`);
-            });
+            }).catch((e) => setStatusMsg(e instanceof Error ? e.message : String(e)));
           }
         }}
       />
