@@ -38,11 +38,10 @@ export function MenuBar({
             />
           )}
         </span>
-        <nav className="flex items-center gap-1" aria-label="Meniu principal">
+        <nav className="flex items-center gap-0.5" aria-label="Meniu principal">
           <div className="relative">
             <button
-              className="daw-btn border-transparent bg-transparent"
-              data-active={fileMenuOpen}
+              className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
               onClick={() => setFileMenuOpen((v) => !v)}
             >
               File
@@ -73,16 +72,28 @@ export function MenuBar({
               </div>
             )}
           </div>
-          <button className="daw-btn border-transparent bg-transparent" onClick={() => onAction("undo")}>
+          <button
+            className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+            onClick={() => onAction("undo")}
+          >
             Edit
           </button>
-          <button className="daw-btn border-transparent bg-transparent" onClick={() => onAction("add-track")}>
+          <button
+            className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+            onClick={() => onAction("add-track")}
+          >
             Track
           </button>
-          <button className="daw-btn border-transparent bg-transparent" onClick={() => onAction("toggle-bottom")}>
+          <button
+            className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+            onClick={() => onAction("toggle-bottom")}
+          >
             View
           </button>
-          <button className="daw-btn border-transparent bg-transparent" onClick={onOpenShortcuts}>
+          <button
+            className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+            onClick={onOpenShortcuts}
+          >
             Help
           </button>
         </nav>

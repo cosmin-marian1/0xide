@@ -268,6 +268,9 @@ export function Playlist({
                 }
               }}
               className="relative h-16 border-b border-[var(--edge)]"
+              style={{
+                backgroundImage: `repeating-linear-gradient(to right, var(--edge) 0, var(--edge) 1px, transparent 1px, transparent ${beatSec * 4 * pxPerSec}px)`,
+              }}
             >
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
@@ -279,7 +282,7 @@ export function Playlist({
                     draggable
                     onDragStart={() => setDragClip({ clipId: clip.id, trackId: track.id })}
                     onDragEnd={() => setDragClip(null)}
-                    className="glass-deep absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
+                    className="group absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
                     style={{
                       left: clip.start_sec * pxPerSec,
                       width: Math.max(44, clip.dur_sec * pxPerSec),
@@ -288,7 +291,7 @@ export function Playlist({
                     <WaveformSvg peaks={peaks} color="var(--acc)" />
                     {canTrim && (
                       <button
-                        className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px]"
+                        className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px] opacity-0 transition-opacity group-hover:opacity-100"
                         title="Trim început (+0.25s)"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -302,7 +305,7 @@ export function Playlist({
                     <span className="relative z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
-                    <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+                    <div className="relative z-10 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                       <button
                         className="daw-btn px-1 py-0.5 text-[10px]"
                         title="Split la playhead"
