@@ -1,0 +1,194 @@
+// Port pur al matematicii din `crates/ui/src/ascii_viz.rs` (fără DOM/canvas).
+// Interfață convenită cu UI: `stepAsciiState` (bucla rAF) + grid-uri de caractere.
+
+export const SHADE_RAMP = " .:-=+*#%@";
+export const TAU = Math.PI * 2;
+
+export interface AsciiState {
+  phase: number;
+  smoothEnergy: number;
+}
+
+export interface AsciiInput {
+  peakL: number;
+  peakR: number;
+  /** Istoric spectru 64 bins (rezervat pentru ulterior; formula actuală e cea din ascii_viz.rs). */
+  spectrum?: readonly number[];
+  bpm: number;
+  isPlaying: boolean;
+  isRecording: boolean;
+  isAiThinking?: boolean;
+  dt: number;
+  vocalPeakL?: number;
+  vocalPeakR?: number;
+  beatPeakL?: number;
+  beatPeakR?: number;
+  compGrDb?: number;
+}
+
+export function initialAsciiState(): AsciiState {
+  return { phase: 0, smoothEnergy: 0 };
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+function vocalPeakLOf(input: AsciiInput): number {
+  return input.vocalPeakL ?? input.peakL;
+}
+
+function vocalPeakROf(input: AsciiInput): number {
+  return input.vocalPeakR ?? input.peakR;
+}
+
+function beatPeakLOf(input: AsciiInput): number {
+  return input.beatPeakL ?? input.peakL;
+}
+
+function beatPeakROf(input: AsciiInput): number {
+  return input.beatPeakR ?? input.peakR;
+}
+
+function energyPeak(input: AsciiInput): number {
+  return clamp(
+    Math.max(
+      vocalPeakLOf(input),
+      vocalPeakROf(input),
+      beatPeakLOf(input),
+      beatPeakROf(input),
+    ),
+    0,
+    1,
+  );
+}
+
+/** Pas rAF: identic cu update-ul din `AsciiVisualizer::ui`. */
+export function stepAsciiState(state: AsciiState, input: AsciiInput): AsciiState {
+  const peak = energyPeak(input);
+  const targetEnergy = input.isPlaying ? Math.max(peak, 0.18) : 0.08;
+  const smoothEnergy =
+    state.smoothEnergy +
+    (targetEnergy - state.smoothEnergy) * clamp(input.dt * 8.0, 0.05, 1.0);
+  const speed =
+    clamp(input.bpm / 120.0, 0.5, 2.5) * (0.45 + smoothEnergy * 1.4);
+  const phase = (((state.phase + input.dt * speed) % TAU) + TAU) % TAU;
+  return { phase, smoothEnergy };
+}
+
+/** Grila ASCII Planet (44x9 implicit), cu umbrire Lambert + inel orbital. */
+export function renderPlanetGrid(
+  state: AsciiState,
+  _input: AsciiInput,
+  cols = 44,
+  rows = 9,
+): string[] {
+  const pulse = 1.0 + state.smoothEnergy * 0.16;
+  const lightX = Math.cos(state.phase);
+  const lightZ = Math.sin(state.phase);
+  const lightY = -0.35;
+  const radius = 0.72 * pulse;
+  const radiusSq = radius * radius;
+  const ringTarget = 1.18 + state.smoothEnergy * 0.22;
+  const out: string[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    let line = "";
+    const ny = (r / (rows - 1)) * 2.0 - 1.0;
+    for (let c = 0; c < cols; c++) {
+      const nx = ((c / (cols - 1)) * 2.0 - 1.0) * 2.2;
+      const dist2 = nx * nx + ny * ny;
+      let ch: string;
+      if (dist2 <= radiusSq) {
+        const nz = Math.sqrt(radiusSq - dist2) / radius;
+        const sx = nx / radius;
+        const sy = ny / radius;
+        const lambert = clamp(sx * lightX + sy * lightY + nz * lightZ, 0, 1);
+        const idx = Math.min(
+          Math.round(lambert * (SHADE_RAMP.length - 1)),
+          SHADE_RAMP.length - 1,
+        );
+        ch = SHADE_RAMP[idx];
+      } else {
+        // Inel orbital înclinat, reactiv la energia beat/vocală.
+        const rx = nx * 0.92 + ny * 0.38;
+        const ry = -nx * 0.38 + ny * 0.92;
+        const ringR = Math.sqrt(rx * rx + (ry * 3.2) * (ry * 3.2));
+        if (Math.abs(ringR - ringTarget) < 0.11) {
+          const shimmer = Math.sin(rx * 5.0 + state.phase * 2.0) * 0.5 + 0.5;
+          ch = shimmer > 0.65 ? "*" : shimmer > 0.3 ? "-" : ".";
+        } else if ((c * 19 + r * 37) % 53 === 0) {
+          ch = ".";
+        } else {
+          ch = " ";
+        }
+      }
+      line += ch;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Coloanele grilei de spectru pentru lățimea canvas-ului (ca în ascii_viz.rs). */
+export function spectrumCols(width: number): number {
+  return Math.trunc(clamp((width - 28.0) / 7.0, 24, 88));
+}
+
+/** Grila ASCII Wave (threshold wave), cu aceeași formulă ca paint_spectrum. */
+export function renderSpectrumGrid(
+  state: AsciiState,
+  input: AsciiInput,
+  cols: number,
+  rows = 8,
+): string[] {
+  const out: string[] = [];
+  const peak = Math.max(vocalPeakLOf(input), beatPeakLOf(input));
+  for (let r = 0; r < rows; r++) {
+    const threshold = 1.0 - r / (rows - 1);
+    let line = "";
+    for (let c = 0; c < cols; c++) {
+      const t = c / cols;
+      const wave =
+        (Math.sin(t * 14.0 + state.phase * 2.0) * 0.5 + 0.5) *
+          (0.35 + state.smoothEnergy * 0.65) +
+        (Math.cos(t * 29.0 - state.phase * 3.0) * 0.5 + 0.5) * (peak * 0.4);
+      let ch: string;
+      if (wave >= threshold) {
+        ch = threshold > 0.78 ? "#" : threshold > 0.45 ? "=" : ":";
+      } else {
+        ch = " ";
+      }
+      line += ch;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Bara ASCII `[####....]`, ca ascii_bar din ascii_viz.rs. */
+export function asciiBar(level: number, width: number): string {
+  const filled = Math.min(
+    Math.round(clamp(level, 0, 1) * width),
+    width,
+  );
+  return `[${"#".repeat(filled)}${".".repeat(width - filled)}]`;
+}
+
+/** Readout-ul compact VOCAL/BEAT/COMP/PHASE (afișat în dreapta planetei). */
+export function renderReadout(
+  state: AsciiState,
+  input: AsciiInput,
+  width = 16,
+): string {
+  const vocal = Math.max(vocalPeakLOf(input), vocalPeakROf(input));
+  const beat = Math.max(beatPeakLOf(input), beatPeakROf(input));
+  const gr = clamp(Math.abs(input.compGrDb ?? 0) / 12.0, 0, 1);
+  const phase = state.phase.toFixed(2).padStart(4, " ");
+  return [
+    `VOCAL  ${asciiBar(vocal, width)}`,
+    `BEAT   ${asciiBar(beat, width)}`,
+    `COMP   ${asciiBar(gr, width)}`,
+    `PHASE  ${phase} rad`,
+  ].join("\n");
+}

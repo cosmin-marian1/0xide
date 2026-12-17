@@ -1,0 +1,312 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type TrackId = number;
+export type ClipId = number;
+export type TrackKind = "Audio" | "Vocal";
+export type AuxBus = "Reverb" | "Delay";
+export type Provider = "Ollama" | "OpenAiCompatible";
+
+export interface EqBand {
+  freq_hz: number;
+  gain_db: number;
+  q: number;
+  enabled: boolean;
+}
+
+export interface VocalChainParams {
+  bypass: boolean;
+  hpf_hz: number;
+  gate_thresh_db: number;
+  eq_bands: EqBand[];
+  deess_freq_hz: number;
+  deess_thresh_db: number;
+  comp_thresh_db: number;
+  comp_ratio: number;
+  comp_attack_ms: number;
+  comp_release_ms: number;
+  comp_makeup_db: number;
+  sat_drive: number;
+  sat_mix: number;
+  limiter_ceiling_db: number;
+}
+
+export interface TrackMeter {
+  id: TrackId;
+  peak_l: number;
+  peak_r: number;
+  peak_hold: number;
+}
+
+export interface MeterSnapshot {
+  vocal_peak_l: number;
+  vocal_peak_r: number;
+  beat_peak_l: number;
+  beat_peak_r: number;
+  comp_gr_db: number;
+  playhead_sec: number;
+  is_playing: boolean;
+  is_recording: boolean;
+  tracks: TrackMeter[];
+  track_count: number;
+  recording_truncated: boolean;
+}
+
+export interface WaveformPeaks {
+  track: TrackId;
+  peaks: number[];
+  len: number;
+  frames_per_peak: number;
+  frame_count: number;
+  sample_rate: number;
+  done: boolean;
+}
+
+export interface ClipSnapshot {
+  id: ClipId;
+  start_sec: number;
+  dur_sec: number;
+  name: string;
+}
+
+export interface UiClip extends ClipSnapshot {
+  peaks: number[];
+}
+
+export interface TrackSnapshot {
+  id: TrackId;
+  name: string;
+  kind: TrackKind;
+  clips: ClipSnapshot[];
+  params: VocalChainParams;
+  order: number[];
+  device_enabled: boolean[];
+  gain: number;
+  reverb_send: number;
+  delay_send: number;
+  enabled: boolean;
+  mute: boolean;
+  solo: boolean;
+}
+
+export interface ProjectSnapshot {
+  bpm: number;
+  tracks: TrackSnapshot[];
+}
+
+export interface AudioAnalysisReport {
+  sample_rate: number;
+  duration_sec: number;
+  integrated_lufs: number;
+  true_peak_db: number;
+  rms_db: number;
+  crest_factor_db: number;
+  noise_floor_db: number;
+  band_sub_db: number;
+  band_mud_db: number;
+  band_boxy_db: number;
+  band_presence_db: number;
+  band_sibilance_db: number;
+  band_air_db: number;
+}
+
+export interface AiEngineerRequest {
+  provider: Provider;
+  base_url: string | null;
+  api_key: string | null;
+  model: string;
+  user_prompt: string;
+  current_params: VocalChainParams;
+  analysis: AudioAnalysisReport;
+}
+
+export interface AiEngineerResponse {
+  suggested_params: VocalChainParams;
+  explanation: string;
+}
+
+export type EngineCommand =
+  | "Play"
+  | "Stop"
+  | "Undo"
+  | "Redo"
+  | "StartRecord"
+  | "StopRecord"
+  | { Seek: number }
+  | { SetTempo: number }
+  | { StartTrackRecord: TrackId }
+  | { SetInputMonitoring: boolean }
+  | { LoadBeat: string }
+  | { UpdateVocalParams: VocalChainParams }
+  | { SetBeatGainDb: number }
+  | { SetVocalGainDb: number }
+  | { ExportWav: string }
+  | { AddTrack: { id: TrackId; name: string; kind: TrackKind } }
+  | { SetTrackKind: [TrackId, TrackKind] }
+  | { RemoveTrack: TrackId }
+  | { LoadClip: [TrackId, string] }
+  | { ClearClip: TrackId }
+  | { SplitClip: { track: TrackId; clip: ClipId; at_sec: number } }
+  | { MoveClip: { clip: ClipId; target_track: TrackId; start_sec: number } }
+  | { SetClipTrim: [TrackId, number, number] }
+  | { DeleteClipRange: [TrackId, number, number] }
+  | { SetTrackEnabled: [TrackId, boolean] }
+  | { SetTrackGainDb: [TrackId, number] }
+  | { SetTrackSend: [TrackId, AuxBus, number] }
+  | { SetTrackMute: [TrackId, boolean] }
+  | { SetTrackSolo: [TrackId, boolean] }
+  | { SetTrackParams: [TrackId, VocalChainParams] }
+  | { SetTrackOrder: [TrackId, number[]] }
+  | { SetTrackDeviceEnabled: [TrackId, boolean[]] };
+
+export function defaultVocalChainParams(): VocalChainParams {
+  return {
+    bypass: false,
+    hpf_hz: 20.0,
+    gate_thresh_db: -60.0,
+    eq_bands: [250, 500, 1000, 2500, 5000, 10000].map((freq_hz) => ({
+      freq_hz,
+      gain_db: 0.0,
+      q: 1.0,
+      enabled: true,
+    })),
+    deess_freq_hz: 6500.0,
+    deess_thresh_db: 0.0,
+    comp_thresh_db: -18.0,
+    comp_ratio: 2.0,
+    comp_attack_ms: 10.0,
+    comp_release_ms: 100.0,
+    comp_makeup_db: 0.0,
+    sat_drive: 0.0,
+    sat_mix: 0.0,
+    limiter_ceiling_db: -1.0,
+  };
+}
+
+export function defaultMeterSnapshot(): MeterSnapshot {
+  return {
+    vocal_peak_l: 0,
+    vocal_peak_r: 0,
+    beat_peak_l: 0,
+    beat_peak_r: 0,
+    comp_gr_db: 0,
+    playhead_sec: 0,
+    is_playing: false,
+    is_recording: false,
+    tracks: Array.from({ length: 16 }, (_, i) => ({
+      id: i,
+      peak_l: 0,
+      peak_r: 0,
+      peak_hold: 0,
+    })),
+    track_count: 2,
+    recording_truncated: false,
+  };
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function sendCommand(cmd: EngineCommand): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("send_command", { cmd });
+}
+
+export async function fetchMeters(): Promise<MeterSnapshot> {
+  if (!isTauriRuntime()) return defaultMeterSnapshot();
+  return invoke<MeterSnapshot>("meters");
+}
+
+export async function fetchLiveSpectrum(): Promise<number[]> {
+  if (!isTauriRuntime()) return new Array(64).fill(0);
+  return invoke<number[]>("live_spectrum");
+}
+
+export async function fetchLiveWaveform(): Promise<WaveformPeaks | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<WaveformPeaks | null>("live_waveform");
+}
+
+export async function fetchClipWaveform(
+  track: TrackId,
+): Promise<[number, number[]] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<[number, number[]] | null>("clip_waveform", { track });
+}
+
+export async function fetchTrackClips(track: TrackId): Promise<UiClip[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<UiClip[] | null>("track_clips", { track });
+}
+
+export async function fetchProjectSnapshot(): Promise<ProjectSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ProjectSnapshot | null>("project_snapshot");
+}
+
+export async function fetchAnalysisInput(
+  track: TrackId,
+): Promise<[number, number[]]> {
+  if (!isTauriRuntime()) return [48000, []];
+  return invoke<[number, number[]]>("analysis_input", { track });
+}
+
+export async function analyzeTrack(
+  track: TrackId,
+): Promise<AudioAnalysisReport> {
+  if (!isTauriRuntime()) {
+    return {
+      sample_rate: 48000,
+      duration_sec: 10,
+      integrated_lufs: -18,
+      true_peak_db: -2,
+      rms_db: -20,
+      crest_factor_db: 14,
+      noise_floor_db: -64,
+      band_sub_db: -38,
+      band_mud_db: -24,
+      band_boxy_db: -26,
+      band_presence_db: -22,
+      band_sibilance_db: -28,
+      band_air_db: -32,
+    };
+  }
+  return invoke<AudioAnalysisReport>("analyze_track", { track });
+}
+
+export async function saveProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("save_project", { path });
+}
+
+export async function loadProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("load_project", { path });
+}
+
+export async function autosaveProject(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("autosave_project", { path });
+}
+
+export async function runAiMix(
+  req: AiEngineerRequest,
+): Promise<AiEngineerResponse> {
+  if (!isTauriRuntime()) {
+    const suggested = {
+      ...req.current_params,
+      hpf_hz: Math.max(req.current_params.hpf_hz, 85),
+      comp_thresh_db: -20,
+      comp_ratio: 3.2,
+      comp_makeup_db: 2.0,
+      sat_drive: 0.18,
+      sat_mix: 0.25,
+    };
+    return {
+      suggested_params: suggested,
+      explanation:
+        "Preview offline: HPF 85 Hz pentru curățare sub, compresie 3.2:1 cu +2 dB makeup și saturație ușoară.",
+    };
+  }
+  return invoke<AiEngineerResponse>("ai_mix", { req });
+}

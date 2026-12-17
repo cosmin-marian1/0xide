@@ -1,0 +1,184 @@
+import { Circle, Headphones, Play, RotateCcw, Square } from "lucide-react";
+import { useRef } from "react";
+import type { MeterSnapshot, TrackId } from "../lib/ipc";
+
+interface TransportProps {
+  meters: MeterSnapshot;
+  bpm: number;
+  selectedTrackId: TrackId;
+  inputMonitoring: boolean;
+  onPlay: () => void;
+  onStop: () => void;
+  onRecord: () => void;
+  onRecordTrack: (id: TrackId) => void;
+  onToggleMonitor: () => void;
+  onSeekZero: () => void;
+  onSetBpm: (bpm: number) => void;
+}
+
+function formatBarBeat(sec: number, bpm: number): string {
+  const beatsTotal = Math.max(0, (sec * bpm) / 60);
+  const bar = Math.floor(beatsTotal / 4) + 1;
+  const beat = Math.floor(beatsTotal % 4) + 1;
+  const sixteenth = Math.floor((beatsTotal * 4) % 4) + 1;
+  return `${String(bar).padStart(3, "0")}:${beat}:${sixteenth}`;
+}
+
+function formatTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${rem.toFixed(2).padStart(5, "0")}`;
+}
+
+export function Transport({
+  meters,
+  bpm,
+  selectedTrackId,
+  inputMonitoring,
+  onPlay,
+  onStop,
+  onRecord,
+  onRecordTrack,
+  onToggleMonitor,
+  onSeekZero,
+  onSetBpm,
+}: TransportProps) {
+  const tapTimesRef = useRef<number[]>([]);
+
+  const handleTap = () => {
+    const now = performance.now();
+    const taps = tapTimesRef.current.filter((t) => now - t < 2500);
+    taps.push(now);
+    tapTimesRef.current = taps.slice(-6);
+    if (taps.length >= 2) {
+      const diffs = taps.slice(1).map((t, i) => t - taps[i]);
+      const avgMs = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+      const nextBpm = Math.max(40, Math.min(240, Math.round((60000 / avgMs) * 10) / 10));
+      onSetBpm(nextBpm);
+    }
+  };
+
+  const masterL = Math.min(1, Math.max(meters.beat_peak_l, meters.vocal_peak_l));
+  const masterR = Math.min(1, Math.max(meters.beat_peak_r, meters.vocal_peak_r));
+  const masterPeak = Math.max(masterL, masterR);
+  const tpDb = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak)).toFixed(1) : "-inf";
+  const lufsApprox = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak) - 3.0).toFixed(1) : "-inf";
+
+  return (
+    <section
+      className="glass-panel flex h-12 shrink-0 items-center justify-between gap-3 border-x-0 border-t-0 px-3"
+      aria-label="Transport"
+    >
+      <div className="flex items-center gap-1.5">
+        <button className="daw-btn" onClick={onSeekZero} title="Înapoi la 00:00">
+          <RotateCcw size={13} />
+        </button>
+        <button
+          className="daw-btn"
+          data-active={meters.is_playing}
+          onClick={onPlay}
+          title="Play (Space)"
+        >
+          <Play size={13} />
+          Play
+        </button>
+        <button className="daw-btn" onClick={onStop} title="Stop (Esc)">
+          <Square size={13} />
+        </button>
+        <button
+          className="daw-btn"
+          data-danger="true"
+          data-active={meters.is_recording}
+          onClick={onRecord}
+          title="Înregistrare globală (R)"
+        >
+          <Circle size={12} fill={meters.is_recording ? "currentColor" : "none"} />
+          Rec
+        </button>
+        <button
+          className="daw-btn"
+          data-danger="true"
+          onClick={() => onRecordTrack(selectedTrackId)}
+          title={`Înregistrare pe pista #${selectedTrackId}`}
+        >
+          ●T{selectedTrackId}
+        </button>
+        <button
+          className="daw-btn"
+          data-active={inputMonitoring}
+          onClick={onToggleMonitor}
+          title="Input Monitoring"
+        >
+          <Headphones size={13} />
+        </button>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="glass-deep flex items-center gap-1.5 rounded px-2 py-1 text-xs">
+          <span className="text-[var(--fg-2)]">BPM</span>
+          <input
+            type="number"
+            min={40}
+            max={240}
+            step={0.5}
+            value={bpm}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v) && v >= 40 && v <= 240) onSetBpm(v);
+            }}
+            className="font-mono-num w-14 bg-transparent text-right text-[var(--fg)] outline-none"
+            aria-label="Tempo BPM"
+          />
+          <button className="daw-btn px-1.5 py-0.5 text-[11px]" onClick={handleTap}>
+            Tap
+          </button>
+        </div>
+
+        <div className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-xs">
+          <span>{formatBarBeat(meters.playhead_sec, bpm)}</span>
+          <span className="text-[var(--fg-2)]">{formatTime(meters.playhead_sec)}</span>
+        </div>
+
+        <div className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-[11px]">
+          <span>
+            LUFS <strong className="text-[var(--fg)]">{lufsApprox}</strong>
+          </span>
+          <span>
+            TP{" "}
+            <strong
+              className={
+                masterPeak > 0.92
+                  ? "text-[var(--negative)]"
+                  : masterPeak > 0.72
+                    ? "text-[var(--warn)]"
+                    : "text-[var(--positive)]"
+              }
+            >
+              {tpDb}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="flex w-36 flex-col gap-1" title="Master Stereo VU">
+        {[masterL, masterR].map((level, idx) => (
+          <div key={idx} className="h-2 w-full overflow-hidden rounded-sm bg-[var(--glass-deep)]">
+            <div
+              className="h-full transition-[width] duration-75"
+              style={{
+                width: `${Math.min(100, Math.round(level * 100))}%`,
+                background:
+                  level > 0.92
+                    ? "var(--negative)"
+                    : level > 0.72
+                      ? "var(--warn)"
+                      : "var(--positive)",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
