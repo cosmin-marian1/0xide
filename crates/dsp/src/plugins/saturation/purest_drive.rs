@@ -93,7 +93,9 @@ mod tests {
         .unwrap();
         let mut residual = 0.0;
         crate::alloc_probe::arm();
-        for (frame, expected) in input.chunks_exact(16).zip(reference.chunks_exact(16)) {
+        let (frames, _) = input.as_chunks::<16>();
+        let (expected_frames, _) = reference.as_chunks::<16>();
+        for (frame, expected) in frames.iter().zip(expected_frames) {
             let left = f64::from_le_bytes(frame[..8].try_into().unwrap()) as f32;
             let right = f64::from_le_bytes(frame[8..].try_into().unwrap()) as f32;
             let (left, right) = rack.process_frame(left, right);

@@ -391,7 +391,7 @@ mod tests {
             engine.send_command(EngineCommand::SetTempo(100.0))?;
             engine.save_project(&path)?;
             engine.load_project(&path)?;
-            assert_eq!(engine.project_snapshot().tracks[0].plugins, [plugin.clone()]);
+            assert_eq!(engine.project_snapshot().tracks[0].plugins, vec![plugin.clone()]);
             engine.project.tracks[0].as_mut().unwrap().plugins[0].params =
                 vec![0.0, 50.0, 0.0, 100.0, 0.0];
             let preview = directory.join("preview.0x");
