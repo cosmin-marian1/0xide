@@ -43,3 +43,8 @@ pub struct PluginParamDescriptor {
     pub taper: &'static str, // "linear" | "log" | "discrete"
     pub description: &'static str,
 }
+
+pub mod plugin_catalog;
+pub use plugin_catalog::{
+    clamp_params, default_params, descriptor, params_in_range, PLUGIN_CATALOG,
+};
