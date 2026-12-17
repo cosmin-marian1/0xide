@@ -231,9 +231,7 @@ export function Playlist({
                 key={track.id}
                 onClick={() => onSelectTrack(track.id)}
                 className={`flex h-16 shrink-0 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs ${
-                  selected
-                    ? "bg-[var(--acc-soft)] shadow-[inset_3px_0_0_var(--acc)]"
-                    : "hover:bg-[var(--glass-hover)]"
+                  selected ? "bg-[var(--acc-soft)]" : ""
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -328,9 +326,7 @@ export function Playlist({
           </div>
 
           {/* Track lanes */}
-          {tracks.map((track) => {
-            const trackSelected = track.id === selectedTrackId;
-            return (
+          {tracks.map((track) => (
             <div
               key={track.id}
               onClick={() => onSelectTrack(track.id)}
@@ -353,11 +349,7 @@ export function Playlist({
                   setDragClip(null);
                 }
               }}
-              className={`relative h-16 border-b border-[var(--edge)] ${
-                trackSelected
-                  ? "bg-[color-mix(in_srgb,var(--acc)_8%,transparent)] shadow-[inset_0_1px_0_0_var(--acc-soft)]"
-                  : ""
-              }`}
+              className="relative h-16 border-b border-[var(--edge)]"
             >
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
@@ -462,8 +454,7 @@ export function Playlist({
                 )}
 
             </div>
-            );
-          })}
+          ))}
 
           {/* Playhead */}
           <div

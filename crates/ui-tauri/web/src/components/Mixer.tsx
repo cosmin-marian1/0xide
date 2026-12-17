@@ -38,19 +38,9 @@ export function Mixer({
           <div
             key={track.id}
             onClick={() => onSelectTrack(track.id)}
-            className={`glass-deep flex w-32 shrink-0 flex-col justify-between gap-1.5 rounded p-2 transition-colors ${
-              selected ? "border-[var(--acc)]" : "hover:border-[var(--edge)]"
+            className={`glass-deep flex w-32 shrink-0 flex-col justify-between gap-1.5 rounded p-2 ${
+              selected ? "border-[var(--acc)]" : ""
             }`}
-            style={
-              selected
-                ? {
-                    backgroundColor: "var(--acc-soft)",
-                    borderColor: "var(--acc)",
-                    boxShadow:
-                      "inset 0 1px 0 0 var(--lens-rim), inset 0 0 0 1px color-mix(in srgb, var(--acc) 30%, transparent)",
-                  }
-                : undefined
-            }
           >
             <div className="flex items-center justify-between gap-1">
               <span className="truncate font-medium text-[var(--fg)]">{track.name}</span>
