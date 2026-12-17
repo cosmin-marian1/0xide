@@ -17,7 +17,10 @@ pub(crate) enum Control {
     Replace(usize, Option<Box<RenderTrack>>),
     MoveClips([(usize, Box<RenderTrack>); 2]),
     Settings(usize, Settings),
-    RestoreTracks([Option<Option<Box<RenderTrack>>>; MAX_TRACKS]),
+    RestoreTracks {
+        tracks: [Option<Option<Box<RenderTrack>>>; MAX_TRACKS],
+        reset_transport: bool,
+    },
 }
 
 pub(crate) enum Capture {
@@ -27,9 +30,10 @@ pub(crate) enum Capture {
     Truncated,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Settings {
     pub(crate) params: VocalChainParams,
+    #[serde(with = "crate::persistence::device_order")]
     pub(crate) order: [Device; 5],
     pub(crate) device_enabled: [bool; 7],
     pub(crate) gain: f32,
@@ -425,7 +429,10 @@ impl Graph {
                         }
                     }
                 }
-                Control::RestoreTracks(tracks) => {
+                Control::RestoreTracks {
+                    tracks,
+                    reset_transport,
+                } => {
                     for (slot, next) in tracks.into_iter().enumerate() {
                         if let Some(next) = next {
                             if let Some(old) =
@@ -436,7 +443,14 @@ impl Graph {
                             }
                         }
                     }
-                    self.cursor = self.cursor.min(self.tracks.len());
+                    if reset_transport {
+                        self.playing = false;
+                        self.cursor = 0;
+                        self.tracks.reset();
+                        self.spectrum.clear();
+                    } else {
+                        self.cursor = self.cursor.min(self.tracks.len());
+                    }
                 }
                 Control::Settings(slot, settings) => {
                     if let Some(track) = &mut self.tracks.tracks[slot] {

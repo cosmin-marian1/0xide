@@ -459,6 +459,8 @@ dependencies = [
  "dsp",
  "hound",
  "rtrb",
+ "serde",
+ "serde_json",
  "shared",
  "symphonia",
  "triple_buffer",
