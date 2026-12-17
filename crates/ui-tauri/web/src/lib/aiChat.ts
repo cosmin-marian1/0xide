@@ -30,7 +30,7 @@ function mergeParamsPatch(
   patch: ChainParamsPatch,
 ): VocalChainParams {
   const eq_bands =
-    patch.eq_bands === undefined
+    patch.eq_bands == null
       ? current.eq_bands.map((band) => ({ ...band }))
       : patch.eq_bands.map((band, index) => mergeBand(current.eq_bands[index], band));
   return {
@@ -142,7 +142,11 @@ export function chatActionsToCommands(
         break;
       case "set_chain_params":
         if (!requireTrack(action.track)) break;
-        if (action.params.eq_bands !== undefined && action.params.eq_bands.length !== 6) {
+        if (!action.params) {
+          rejected.push("set_chain_params: missing params object");
+          break;
+        }
+        if (action.params.eq_bands != null && action.params.eq_bands.length !== 6) {
           rejected.push("set_chain_params: eq_bands must contain exactly 6 entries");
           break;
         }
