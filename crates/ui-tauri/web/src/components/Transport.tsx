@@ -62,8 +62,8 @@ export function Transport({
   const masterL = Math.min(1, Math.max(meters.beat_peak_l, meters.vocal_peak_l));
   const masterR = Math.min(1, Math.max(meters.beat_peak_r, meters.vocal_peak_r));
   const masterPeak = Math.max(masterL, masterR);
-  const tpDb = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak)).toFixed(1) : "-inf";
-  const lufsApprox = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak) - 3.0).toFixed(1) : "-inf";
+  const peakDb = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak)).toFixed(1) : "-inf";
+  const compGr = meters.comp_gr_db.toFixed(1);
 
   return (
     <section
@@ -140,12 +140,12 @@ export function Transport({
           <span className="text-[var(--fg-2)]">{formatTime(meters.playhead_sec)}</span>
         </div>
 
-        <div className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-[11px]">
+        <div
+          className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-[11px]"
+          title="Sample peak (dBFS) și reducere compresor (GR); LUFS/TP real necesită telemetrie MasterBus"
+        >
           <span>
-            LUFS <strong className="text-[var(--fg)]">{lufsApprox}</strong>
-          </span>
-          <span>
-            TP{" "}
+            PK{" "}
             <strong
               className={
                 masterPeak > 0.92
@@ -155,8 +155,11 @@ export function Transport({
                     : "text-[var(--positive)]"
               }
             >
-              {tpDb}
+              {peakDb} dBFS
             </strong>
+          </span>
+          <span>
+            GR <strong className="text-[var(--fg)]">{compGr} dB</strong>
           </span>
         </div>
       </div>
