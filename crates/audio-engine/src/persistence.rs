@@ -120,6 +120,7 @@ impl Engine {
             self.update(Control::RestoreTracks {
                 tracks,
                 reset_transport: true,
+                bpm: project.bpm,
             })?;
         }
         self.project = project;

@@ -13,6 +13,7 @@ pub(crate) enum Control {
     Play,
     Stop,
     Seek(f32),
+    Tempo(f32),
     StartRecord(usize, Box<RenderTrack>, Producer<Frame>),
     InputMonitoring(bool),
     StopRecord,
@@ -24,6 +25,7 @@ pub(crate) enum Control {
     RestoreTracks {
         tracks: [Option<Option<Box<RenderTrack>>>; MAX_TRACKS],
         reset_transport: bool,
+        bpm: f32,
     },
 }
 
@@ -186,6 +188,7 @@ impl Compensation {
 pub(crate) struct Mixer {
     pub(crate) tracks: [Option<Box<RenderTrack>>; MAX_TRACKS],
     pub(crate) compensation: Box<Compensation>,
+    bpm: f32,
     reverb: Reverb,
     delay: Delay,
     tail_frames: u32,
@@ -211,6 +214,7 @@ impl Mixer {
         Self {
             tracks: std::array::from_fn(|_| None),
             compensation: Box::new(Compensation::new([None; MAX_TRACKS])),
+            bpm: 128.0,
             reverb,
             delay,
             tail_frames: sample_rate.saturating_mul(3),
@@ -220,6 +224,13 @@ impl Mixer {
 
     pub(crate) fn has_tail(&self) -> bool {
         self.tail_remaining > 0
+    }
+
+    pub(crate) fn set_tempo(&mut self, bpm: f32) {
+        self.bpm = bpm;
+        for track in self.tracks.iter_mut().flatten() {
+            track.plugins.set_tempo_bpm(bpm);
+        }
     }
 
     pub(crate) fn latencies(&self) -> [Option<u32>; MAX_TRACKS] {
@@ -483,6 +494,7 @@ impl Graph {
         channels: usize,
     ) {
         // Leave commands queued when the control thread has not reclaimed old tracks.
+        let mut propagate_tempo = false;
         while self.retired.slots() > MAX_TRACKS {
             let Ok(RenderCommand {
                 control,
@@ -495,7 +507,17 @@ impl Graph {
                 let old = std::mem::replace(&mut self.tracks.compensation, compensation);
                 let _ = self.retired.push(Retired::Compensation(old));
             }
+            propagate_tempo |= matches!(
+                &control,
+                Control::Tempo(_)
+                    | Control::StartRecord(..)
+                    | Control::Replace(..)
+                    | Control::MoveClips(..)
+                    | Control::RestoreTracks { .. }
+                    | Control::PluginRack(..)
+            );
             match control {
+                Control::Tempo(bpm) => self.tracks.bpm = bpm,
                 Control::Play => self.playing = true,
                 Control::Stop => {
                     self.playing = false;
@@ -547,7 +569,9 @@ impl Graph {
                 Control::RestoreTracks {
                     tracks,
                     reset_transport,
+                    bpm,
                 } => {
+                    self.tracks.bpm = bpm;
                     for (slot, next) in tracks.into_iter().enumerate() {
                         if let Some(next) = next {
                             if let Some(old) =
@@ -601,6 +625,10 @@ impl Graph {
                     }
                 }
             }
+        }
+
+        if propagate_tempo {
+            self.tracks.set_tempo(self.tracks.bpm);
         }
 
         let seconds = (data.len() / channels) as f32 / self.sample_rate as f32;
@@ -773,6 +801,56 @@ mod tests {
         take: rtrb::Consumer<Capture>,
         snapshot: triple_buffer::Output<MeterSnapshot>,
         peaks: triple_buffer::Output<Option<WaveformPeaks>>,
+    }
+
+    #[test]
+    fn new_racks_receive_live_and_restored_tempo() {
+        use std::sync::{
+            atomic::{AtomicU32, Ordering},
+            Arc,
+        };
+
+        struct ObserveTempo(Arc<AtomicU32>);
+
+        impl dsp::plugins::DspPlugin for ObserveTempo {
+            fn prepare(&mut self, _: f32) {}
+            fn reset(&mut self) {}
+            fn set_params(&mut self, _: &[f32]) {}
+            fn process_frame(&mut self, left: f32, right: f32) -> Frame {
+                (left, right)
+            }
+            fn set_tempo_bpm(&mut self, bpm: f32) {
+                self.0.store(bpm.to_bits(), Ordering::Relaxed);
+            }
+            fn latency_samples(&self) -> u32 {
+                0
+            }
+            fn meter(&self) -> PluginMeter {
+                PluginMeter::default()
+            }
+        }
+
+        let mut fixture = test_graph();
+        let observed = Arc::new(AtomicU32::new(0));
+        let mut rack = PluginRack::new(48_000.0);
+        rack.add(1, Box::new(ObserveTempo(observed.clone())))
+            .unwrap();
+        assert!(fixture.commands.push(Control::Tempo(150.0).into()).is_ok());
+        assert!(fixture
+            .commands
+            .push(Control::PluginRack(0, rack).into())
+            .is_ok());
+        fixture.graph.render(&mut [0.0_f32; 2], 2);
+        assert_eq!(f32::from_bits(observed.load(Ordering::Relaxed)), 150.0);
+
+        let restore = Control::RestoreTracks {
+            tracks: std::array::from_fn(|_| None),
+            reset_transport: false,
+            bpm: 96.0,
+        };
+        assert!(fixture.commands.push(restore.into()).is_ok());
+        fixture.graph.render(&mut [0.0_f32; 2], 2);
+        assert_eq!(f32::from_bits(observed.load(Ordering::Relaxed)), 96.0);
     }
 
     fn test_graph() -> TestGraph {

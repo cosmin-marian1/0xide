@@ -367,10 +367,11 @@ impl Engine {
                         .map(|track| track.renderer(&track.clips, rate))
                 })
             });
-            if tracks.iter().any(Option::is_some) {
+            if tracks.iter().any(Option::is_some) || next.bpm != self.project.bpm {
                 self.update(Control::RestoreTracks {
                     tracks,
                     reset_transport: false,
+                    bpm: next.bpm,
                 })?;
             }
         }
@@ -435,7 +436,10 @@ impl Engine {
                 if !(40.0..=240.0).contains(&bpm) {
                     return Err("tempo must be between 40 and 240 BPM".into());
                 }
-                self.project.bpm = bpm;
+                if self.project.bpm != bpm {
+                    self.update(Control::Tempo(bpm))?;
+                    self.project.bpm = bpm;
+                }
                 Ok(())
             }
             EngineCommand::Seek(seconds) => {
@@ -1081,6 +1085,7 @@ impl Engine {
             }
         }
         *mixer.compensation = Compensation::new(mixer.latencies());
+        mixer.set_tempo(self.project.bpm);
         mixer
     }
 
