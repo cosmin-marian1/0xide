@@ -6,11 +6,14 @@
 
 use shared::plugins::{
     clamp_params, default_params, descriptor, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_ADT, PLUGIN_KIND_AIR3, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
-    PLUGIN_KIND_CHORUSENSEMBLE, PLUGIN_KIND_EXCITER, PLUGIN_KIND_KPLATE140, PLUGIN_KIND_PITCH_CORRECT,
-    PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_TAPEDELAY2, PLUGIN_KIND_VARIMU, PLUGIN_KIND_VERBITY2,
+    PLUGIN_KIND_CHORUSENSEMBLE, PLUGIN_KIND_EXCITER, PLUGIN_KIND_KPLATE140,
+    PLUGIN_KIND_MULTIBAND_COMP, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5,
+    PLUGIN_KIND_TAPEDELAY2, PLUGIN_KIND_VARIMU, PLUGIN_KIND_VERBITY2,
 };
 
-use super::dynamics::{ButterComp2Plugin, Pressure5Plugin, VariMuPlugin};
+use super::dynamics::{
+    ButterComp2Plugin, MultibandCompPlugin, Pressure5Plugin, VariMuPlugin,
+};
 use super::tonal::BaxandallPlugin;
 use super::spatial::{
     AdtPlugin, ChorusEnsemblePlugin, KPlate140Plugin, TapeDelay2Plugin, Verbity2Plugin,
@@ -88,6 +91,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_TAPEDELAY2 => Box::new(TapeDelay2Plugin::new(48_000.0)),
         PLUGIN_KIND_CHORUSENSEMBLE => Box::new(ChorusEnsemblePlugin::new(48_000.0)),
         PLUGIN_KIND_ADT => Box::new(AdtPlugin::new(48_000.0)),
+        PLUGIN_KIND_MULTIBAND_COMP => Box::new(MultibandCompPlugin::new(48_000.0)),
         PLUGIN_KIND_PURESTDRIVE => Box::new(PurestDrivePlugin::new()),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
@@ -109,8 +113,8 @@ mod tests {
 
     #[test]
     fn factory_builds_valid_catalog_plugin_into_rack() {
-        let params = default_params(shared::plugins::PLUGIN_KIND_MULTIBAND_COMP).unwrap();
-        let plugin = create_plugin(shared::plugins::PLUGIN_KIND_MULTIBAND_COMP, &params).unwrap();
+        let params = default_params(shared::plugins::PLUGIN_KIND_DEBESS).unwrap();
+        let plugin = create_plugin(shared::plugins::PLUGIN_KIND_DEBESS, &params).unwrap();
         let mut rack = PluginRack::new(48_000.0);
         rack.add(1, plugin).unwrap();
         assert_eq!(rack.len(), 1);
