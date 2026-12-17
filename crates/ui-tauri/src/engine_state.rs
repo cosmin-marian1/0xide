@@ -83,11 +83,11 @@ impl AudioState {
     }
 }
 
-pub struct EngineState(mpsc::SyncSender<Job>);
+pub struct EngineState(mpsc::Sender<Job>);
 
 impl EngineState {
     pub fn start() -> std::io::Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel::<Job>(64);
+        let (sender, receiver) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("oxide-engine-control".into())
             .spawn(move || {
@@ -122,7 +122,7 @@ impl EngineState {
     ) -> Result<T, String> {
         let (sender, receiver) = oneshot::channel();
         self.0
-            .try_send(Box::new(move |state| {
+            .send(Box::new(move |state| {
                 let _ = sender.send(f(state));
             }))
             .map_err(|error| error.to_string())?;
