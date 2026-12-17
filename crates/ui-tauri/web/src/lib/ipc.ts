@@ -597,6 +597,7 @@ export interface ProjectTrackContext {
   params: VocalChainParams;
   order: number[];
   device_enabled: boolean[];
+  plugins?: PluginInstanceSettings[];
   clips: ProjectClipContext[];
   analysis?: AudioAnalysisReport | null;
 }

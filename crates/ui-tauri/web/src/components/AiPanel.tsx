@@ -193,6 +193,7 @@ export function AiPanel({
           params: track.params,
           order: track.order,
           device_enabled: track.device_enabled,
+          plugins: track.plugins ?? [],
           clips: track.clips.map((clip) => ({
             id: clip.id,
             name: clip.name,
@@ -223,6 +224,7 @@ export function AiPanel({
       let reply =
         response.reply.trim() ||
         (response.actions.length > 0 ? "Updated the project." : "Done.");
+      if (conversion.commands.length === 0) reply += "\n\nNo project changes applied.";
       if (actionError) reply += `\n\n⚠️ Could not apply changes: ${actionError}`;
       const assistantMessage: UiChatMessage = {
         id: nextMessageId("assistant"),

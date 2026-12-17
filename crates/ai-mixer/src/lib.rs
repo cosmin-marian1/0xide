@@ -109,7 +109,7 @@ Rules:
 - For params prefer an object keyed by parameter key (e.g. {"pressure": 35, "output": 55}); omitted params keep defaults (add_plugin) or current values (set_plugin_params). A full numeric array in catalog order is also accepted.
 - Only act on tracks and clips that exist in the current project state (except add_track).
 - Omitted fields in set_chain_params / set_eq_band stay unchanged.
-- For questions or advice, return actions: [].
+- For questions or advice, return actions: []. For a request to apply a mix or insert plugins, return executable actions in the actions array. A plan or a list of plugin names in reply does not edit the project.
 - Prefer safe, musically sensible values inside the stated ranges. Never invent track ids or clip ids.
 - Briefly summarize what you changed in "reply" and never claim an action that is not present in "actions".
 - Use the conversation history and current project state together; the project state already reflects previously applied actions."#;
@@ -173,7 +173,7 @@ struct ChatCompletionRequest<'a> {
     messages: Vec<ChatMessage>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct ChatMessage {
     role: String,
     content: String,
@@ -463,22 +463,26 @@ impl AiMixer {
             messages.push(ChatMessage::new(role, message.content.clone()));
         }
 
-        let raw_content = self.complete(
-            req.provider,
-            req.base_url.as_deref(),
-            req.api_key.as_deref(),
-            &req.model,
-            0.2,
-            messages,
-        )?;
+        let reply = |messages| {
+            self.complete(
+                req.provider,
+                req.base_url.as_deref(),
+                req.api_key.as_deref(),
+                &req.model,
+                0.2,
+                messages,
+            )
+        };
+        let raw_content = reply(messages.clone())?;
         let parsed = match Self::parse_chat_json(&raw_content) {
             Ok(response) => response,
-            Err(AiError::ParseJson(_)) if extract_json_object(&raw_content).is_none() => {
-                return Ok(AiChatResponse {
-                    reply: raw_content.trim().to_owned(),
-                    actions: Vec::new(),
-                    rejected: Vec::new(),
-                });
+            Err(AiError::ParseJson(_)) => {
+                messages.push(ChatMessage::new("assistant", raw_content));
+                messages.push(ChatMessage::new(
+                    "user",
+                    "Return the previous answer as the required JSON object. If I asked you to apply changes, include the executable actions for those changes.",
+                ));
+                Self::parse_chat_json(&reply(messages)?)?
             }
             Err(err) => return Err(err),
         };
