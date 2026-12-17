@@ -1,6 +1,6 @@
 import { Plus, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import { useState } from "react";
-import type { ClipId, TrackId, TrackSnapshot } from "../lib/ipc";
+import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
 
@@ -9,6 +9,8 @@ interface PlaylistProps {
   bpm: number;
   playheadSec: number;
   selectedTrackId: TrackId;
+  clipPeaksByKey: Record<string, number[]>;
+  liveWaveform: WaveformPeaks | null | undefined;
   onSelectTrack: (id: TrackId) => void;
   onAddTrack: () => void;
   onRemoveTrack: (id: TrackId) => void;
@@ -34,11 +36,53 @@ function snapSeconds(sec: number, bpm: number, mode: SnapMode): number {
   return Math.max(0, Math.round(sec / step) * step);
 }
 
+function WaveformSvg({
+  peaks,
+  color,
+}: {
+  peaks: readonly number[];
+  color: string;
+}) {
+  if (peaks.length === 0) return null;
+  const maxBars = 128;
+  const step = Math.max(1, Math.floor(peaks.length / maxBars));
+  const bars: number[] = [];
+  for (let i = 0; i < peaks.length; i += step) {
+    bars.push(Math.max(0.04, Math.min(1, Math.abs(peaks[i] ?? 0))));
+  }
+  const w = Math.max(1, bars.length);
+  return (
+    <svg
+      viewBox={`0 0 ${w} 24`}
+      preserveAspectRatio="none"
+      className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+      aria-hidden="true"
+    >
+      {bars.map((amp, i) => {
+        const h = amp * 20;
+        const y = (24 - h) / 2;
+        return (
+          <rect
+            key={i}
+            x={i}
+            y={y}
+            width={0.8}
+            height={h}
+            fill={color}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 export function Playlist({
   tracks,
   bpm,
   playheadSec,
   selectedTrackId,
+  clipPeaksByKey,
+  liveWaveform,
   onSelectTrack,
   onAddTrack,
   onRemoveTrack,
@@ -222,36 +266,64 @@ export function Playlist({
               }}
               className="relative h-16 border-b border-[var(--edge)]"
             >
-              {track.clips.map((clip) => (
-                <div
-                  key={clip.id}
-                  draggable
-                  onDragStart={() => setDragClip({ clipId: clip.id, trackId: track.id })}
-                  onDragEnd={() => setDragClip(null)}
-                  className="glass-deep absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
-                  style={{
-                    left: clip.start_sec * pxPerSec,
-                    width: Math.max(44, clip.dur_sec * pxPerSec),
-                  }}
-                >
-                  <span className="truncate font-medium text-[var(--fg)]">{clip.name}</span>
-                  <button
-                    className="daw-btn shrink-0 px-1 py-0.5 text-[10px]"
-                    title="Split la playhead"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const splitAt =
-                        playheadSec > clip.start_sec &&
-                        playheadSec < clip.start_sec + clip.dur_sec
-                          ? playheadSec
-                          : clip.start_sec + clip.dur_sec / 2;
-                      onSplitClip(track.id, clip.id, splitAt);
+              {track.clips.map((clip) => {
+                const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
+                return (
+                  <div
+                    key={clip.id}
+                    draggable
+                    onDragStart={() => setDragClip({ clipId: clip.id, trackId: track.id })}
+                    onDragEnd={() => setDragClip(null)}
+                    className="glass-deep absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
+                    style={{
+                      left: clip.start_sec * pxPerSec,
+                      width: Math.max(44, clip.dur_sec * pxPerSec),
                     }}
                   >
-                    <Scissors size={10} />
-                  </button>
-                </div>
-              ))}
+                    <WaveformSvg peaks={peaks} color="var(--acc)" />
+                    <span className="relative z-10 truncate font-medium text-[var(--fg)]">
+                      {clip.name}
+                    </span>
+                    <button
+                      className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px]"
+                      title="Split la playhead"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const splitAt =
+                          playheadSec > clip.start_sec &&
+                          playheadSec < clip.start_sec + clip.dur_sec
+                            ? playheadSec
+                            : clip.start_sec + clip.dur_sec / 2;
+                        onSplitClip(track.id, clip.id, splitAt);
+                      }}
+                    >
+                      <Scissors size={10} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {liveWaveform &&
+                liveWaveform.track === track.id &&
+                liveWaveform.len > 0 && (
+                  <div
+                    className="pointer-events-none absolute top-1.5 h-13 overflow-hidden rounded border border-[var(--negative)] bg-[color-mix(in_srgb,var(--negative)_14%,transparent)]"
+                    style={{
+                      left: 0,
+                      width: Math.max(
+                        24,
+                        (liveWaveform.frame_count /
+                          Math.max(1, liveWaveform.sample_rate)) *
+                          pxPerSec,
+                      ),
+                    }}
+                  >
+                    <WaveformSvg
+                      peaks={liveWaveform.peaks.slice(0, liveWaveform.len)}
+                      color="var(--negative)"
+                    />
+                  </div>
+                )}
             </div>
           ))}
 

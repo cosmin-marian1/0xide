@@ -13,6 +13,7 @@ import { useTelemetry } from "./hooks/useTelemetry";
 import {
   defaultVocalChainParams,
   fetchProjectSnapshot,
+  fetchTrackClips,
   sendCommand,
   type AuxBus,
   type ClipId,
@@ -61,8 +62,9 @@ function initialProject(): ProjectSnapshot {
 }
 
 export function App() {
-  const { meters, spectrum } = useTelemetry();
+  const { meters, spectrum, waveform } = useTelemetry();
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
+  const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
   const [bottomTab, setBottomTab] = useState<"rack" | "mixer">("rack");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -81,6 +83,19 @@ export function App() {
     const snap = await fetchProjectSnapshot();
     if (snap && snap.tracks.length > 0) {
       setProject(snap);
+      const entries = await Promise.all(
+        snap.tracks.map(async (t) => {
+          const clips = await fetchTrackClips(t.id);
+          return [t.id, clips ?? []] as const;
+        }),
+      );
+      const nextPeaks: Record<string, number[]> = {};
+      for (const [trackId, clips] of entries) {
+        for (const clip of clips) {
+          nextPeaks[`${trackId}:${clip.id}`] = clip.peaks;
+        }
+      }
+      setClipPeaksByKey(nextPeaks);
     }
   }, []);
 
@@ -387,6 +402,8 @@ export function App() {
             bpm={project.bpm}
             playheadSec={meters.playhead_sec}
             selectedTrackId={selectedTrack?.id ?? 0}
+            clipPeaksByKey={clipPeaksByKey}
+            liveWaveform={waveform}
             onSelectTrack={setSelectedTrackId}
             onAddTrack={handleAddTrack}
             onRemoveTrack={handleRemoveTrack}
