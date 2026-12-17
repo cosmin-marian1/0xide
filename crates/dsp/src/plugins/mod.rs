@@ -6,11 +6,13 @@
 //! through `set_params`, and `process_frame` only does arithmetic.
 
 mod common;
+pub mod dynamics;
 mod factory;
 pub mod pitch;
 mod rack;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
+pub use dynamics::Pressure5Plugin;
 pub use factory::create_plugin;
 pub use pitch::{
     PitchCorrectPlugin, PitchDetection, PitchDetector, PITCH_CORRECT_LATENCY_SAMPLES,

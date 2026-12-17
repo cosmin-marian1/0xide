@@ -5,8 +5,10 @@
 //! integration can be developed and tested independently.
 
 use shared::plugins::{
-    clamp_params, default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT,
+    clamp_params, default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5,
 };
+
+use super::dynamics::Pressure5Plugin;
 
 use super::pitch::PitchCorrectPlugin;
 use super::{DspPlugin, PluginMeter};
@@ -67,6 +69,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
     // kind while those ports are in progress.
     let mut plugin: Box<dyn DspPlugin> = match kind {
         PLUGIN_KIND_PITCH_CORRECT => Box::new(PitchCorrectPlugin::new(48_000.0)),
+        PLUGIN_KIND_PRESSURE5 => Box::new(Pressure5Plugin::new(48_000.0)),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
     plugin.set_params(&clamped);
@@ -82,15 +85,32 @@ mod tests {
     fn factory_rejects_unknown_kind_and_wrong_param_count() {
         assert!(create_plugin(999, &[]).is_err());
         assert!(create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &[1.0]).is_err());
+        assert!(create_plugin(shared::plugins::PLUGIN_KIND_VARIMU, &[1.0]).is_err());
     }
 
     #[test]
     fn factory_builds_valid_catalog_plugin_into_rack() {
-        let params = default_params(shared::plugins::PLUGIN_KIND_PRESSURE5).unwrap();
-        let plugin = create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &params).unwrap();
+        let params = default_params(shared::plugins::PLUGIN_KIND_VARIMU).unwrap();
+        let plugin = create_plugin(shared::plugins::PLUGIN_KIND_VARIMU, &params).unwrap();
         let mut rack = PluginRack::new(48_000.0);
         rack.add(1, plugin).unwrap();
         assert_eq!(rack.len(), 1);
         assert_eq!(rack.process_frame(0.25, -0.5), (0.25, -0.5));
+
+        let pitch_params = default_params(shared::plugins::PLUGIN_KIND_PITCH_CORRECT).unwrap();
+        let mut pitch_rack = PluginRack::new(48_000.0);
+        pitch_rack
+            .add(2, create_plugin(shared::plugins::PLUGIN_KIND_PITCH_CORRECT, &pitch_params).unwrap())
+            .unwrap();
+        assert_eq!(pitch_rack.latency_samples(), 1023);
+
+        let p5_params = default_params(shared::plugins::PLUGIN_KIND_PRESSURE5).unwrap();
+        let mut p5_rack = PluginRack::new(48_000.0);
+        p5_rack
+            .add(3, create_plugin(shared::plugins::PLUGIN_KIND_PRESSURE5, &p5_params).unwrap())
+            .unwrap();
+        assert_eq!(p5_rack.latency_samples(), 1);
+        let (l, r) = p5_rack.process_frame(0.25, -0.5);
+        assert!(l.is_finite() && r.is_finite());
     }
 }
