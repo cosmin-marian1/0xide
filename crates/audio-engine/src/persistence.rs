@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use shared::plugins::{
     params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS,
-    PLUGIN_KIND_PURESTDRIVE,
+    PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_TUBE2,
 };
 
 use super::*;
@@ -303,6 +303,8 @@ fn read_project(path: &Path) -> Result<Project> {
                 plugin.params =
                     shared::plugins::default_params(PLUGIN_KIND_COMPRESATURATOR).unwrap();
                 plugin.params[4] = mix;
+            } else if plugin.kind == PLUGIN_KIND_TUBE2 && plugin.params.len() == 6 {
+                plugin.params = shared::plugins::default_params(PLUGIN_KIND_TUBE2).unwrap();
             }
         }
         let mut plugin_ids = HashSet::new();

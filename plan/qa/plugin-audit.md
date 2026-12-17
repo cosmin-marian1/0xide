@@ -19,3 +19,4 @@ Fișierele conțin perechi stereo intercalate, float64 little-endian. Inputul fi
 | PurestDrive | Sine 1 kHz, Drive 100%, amplitudine 0,8 | Armonica a treia între 1% și 10% din fundamentală, canalul opus rămâne zero | Test automat DSP |
 | DeBess | Rust vs Airwindows at 48 kHz, Intense 80%, Sharp 20%, Depth 40%, Filter 45%, Sense off | Sub −100 dBFS RMS, zero alocări, energie redusă cu peste 20% | Fixture stereo cu zgomot alb determinist, 256 de cadre. |
 | Compresaturator | Rust vs Airwindows at 48 kHz, Drive +9 dB, Clamp 75%, Expand 1250, Output 80%, Wet 100% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Un test separat la ±0,95 verifică reducerea de gain și stabilitatea. |
+| Tube2 | Rust vs Airwindows at 96 kHz, Input 80%, Tube 50% | Sub −100 dBFS RMS și zero alocări | 256 de cadre stereo. Rata de 96 kHz testează cele trei etape de mediere ale originalului. |

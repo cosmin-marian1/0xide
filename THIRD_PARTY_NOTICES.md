@@ -2,8 +2,8 @@
 
 ## Airwindows
 
-The PurestDrive, DeBess and Compresaturator DSP include code adapted from the Airwindows LinuxVST implementation.
-PurestDrive, DeBess and Compresaturator source copyright (c) 2016 airwindows / Chris Johnson.
+The PurestDrive, DeBess, Compresaturator and Tube2 DSP include code adapted from the Airwindows LinuxVST implementation.
+PurestDrive, DeBess, Compresaturator and Tube2 source copyright (c) 2016 airwindows / Chris Johnson.
 
 The Airwindows project license follows.
 
