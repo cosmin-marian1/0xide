@@ -117,7 +117,13 @@ export function App() {
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(true);
-  const [saturnOpen, setSaturnOpen] = useState(true);
+  const [saturnOpen, setSaturnOpen] = useState(() => {
+    const saved = window.localStorage.getItem("0xide-saturn");
+    return saved === "open";
+  });
+  useEffect(() => {
+    window.localStorage.setItem("0xide-saturn", saturnOpen ? "open" : "closed");
+  }, [saturnOpen]);
   const [dirty, setDirty] = useState(false);
   const autosaveInFlightRef = useRef(false);
   const snapshotRequest = useRef(0);

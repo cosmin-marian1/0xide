@@ -1,3 +1,6 @@
 [workspace]
 members = ["crates/shared", "crates/dsp", "crates/audio-engine", "crates/ai-mixer", "crates/ui-tauri"]
 resolver = "2"
+
+[workspace.package]
+license = "MIT OR Apache-2.0"

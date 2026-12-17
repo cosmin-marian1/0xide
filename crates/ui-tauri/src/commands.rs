@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use ai_mixer::AiMixer;
+use ai_mixer::{AiConfig, AiMixer};
 use serde_json::{json, Value};
 use shared::{
     AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, EngineCommand, MeterSnapshot,

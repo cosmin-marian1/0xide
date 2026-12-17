@@ -27,8 +27,10 @@ diff preview.
 | Dark / Purple (default) | Floating EQ plugin window |
 |---|---|
 | ![Workspace dark](docs/screenshots/workspace-dark.png) | ![EQ floating window](docs/screenshots/plugin-window-eq.png) |
-| **Orange theme** | **Light theme** |
-| ![Orange theme](docs/screenshots/theme-orange.png) | ![Light theme](docs/screenshots/theme-light.png) |
+
+**Orange theme**
+
+![Orange theme](docs/screenshots/theme-orange.png)
 
 ---
 
@@ -37,6 +39,11 @@ diff preview.
 ### Timeline & editing
 - Up to **16 tracks**, WAV/MP3 import, browser with search, preview and drag-to-playlist.
 - Non-destructive **split, trim, move, cut / delete range**, undo/redo and WAV export.
+- **Undo coalescing**: a full slider / EQ drag is recorded as a single undo step while
+  audio still updates live; keyboard nudges and double-click resets are single steps too.
+- **Unlimited-length recording**: a lock-free ring buffer feeds a background writer
+  thread that streams the take to disk (no 120 s buffer cap). If the disk cannot keep
+  up, the take stops and the UI shows a recording error instead of failing silently.
 - **Range selection** on any track (drag with Select mode or `Shift` + drag) with
   **grid snapping** for `1/16`, `1/8`, `Beat` and `Bar`.
 - Play the active selection as a **looping region** (`Space` or the ▶ button in the
@@ -73,11 +80,18 @@ diff preview.
   hot paths (`alloc_probe` tests), reverb/delay aux buses and the stock chain presets.
 
 ### AI Sound Engineer
-- Works with **Ollama** or any **OpenAI-compatible** endpoint.
-- Sends the analysis report and current chain parameters, shows the proposed
-  explanation and a parameter **diff**, and lets you **Accept** or **Reject**.
-- Every suggestion is clamped through `ai_mixer::sanitize_params` before touching
-  DSP; without a provider it uses a deterministic offline fallback.
+- Works with **Ollama** or any **OpenAI-compatible** endpoint; provider, model,
+  Base URL and a masked API key persist locally.
+- **Mix Track**: analyzes the selected track's report (EBU R128 + band energies) and
+  proposes chain parameters with explanation and **Accept / Reject** diff.
+- **Mix All**: analyzes every track after its FX chain plus the full mix and returns a
+  list of per-track **actions** (`SetChainParams`, `SetGainDb`, `SetSend`, `SetOrder`,
+  `SetDeviceEnabled`) with a reason for each. The backend validates and clamps every
+  action individually (invalid ones are rejected on their own); the UI shows a diff per
+  track with a checkbox per action, and **Accept** applies only checked actions as a
+  single undo step. Nothing is applied without Accept.
+- Every suggestion is clamped before touching DSP; without a provider it uses a
+  deterministic offline fallback.
 
 ### Liquid Glass UI
 - Translucent glass panels with gradient sheen, `backdrop-filter`, specular rims and
@@ -88,8 +102,9 @@ diff preview.
 - Collapsible **Browser** sidebar (`Ctrl+B` or the Browser button), command palette
   (`Ctrl+K`), keyboard shortcuts sheet (`?`), and a full English interface.
 - **Audio-reactive ASCII Saturn** visualizer: rotates while music plays and its thick
-  rings expand outward with bass energy. Close it with the `×` button whenever you
-  want more mixer space.
+  rings expand outward with bass energy. It starts hidden and remembers your choice in
+  `localStorage`; open it from the orbit button on the right rail or from the command
+  palette (`Ctrl+K`) and close it with `×`.
 
 ---
 
@@ -207,7 +222,7 @@ npm run build
 ## Roadmap / open items
 
 - Live LUFS / true-peak meters wired into the top Transport.
-- Streaming AI responses and per-track AI suggestions.
+- Streaming AI responses and conversational follow-up edits.
 - Warp markers, quantize to transients, time-stretch/pitch UI controls.
 - MIDI input, pattern/piano-roll UI, sampler and 808 synth editors.
 - CLAP/LV2 plugin hosting with plugin delay compensation.
@@ -216,4 +231,7 @@ npm run build
 
 ## License
 
+Copyright 2026 **cosmin-marian1**.
+
 Licensed under either of **MIT** or **Apache-2.0**, at your option (`MIT OR Apache-2.0`).
+See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
