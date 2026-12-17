@@ -22,11 +22,15 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [previewing, setPreviewing] = useState<string | null>(null);
+  const previewRequest = useRef(0);
+  const directoryRequest = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
 
   const stopPreview = useCallback(() => {
+    previewRequest.current++;
     if (audioRef.current) {
+      audioRef.current.onended = null;
       audioRef.current.pause();
       audioRef.current = null;
     }
@@ -40,36 +44,43 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
   useEffect(() => () => stopPreview(), [stopPreview]);
 
   const loadDir = useCallback(async (dir: string) => {
+    const request = ++directoryRequest.current;
     setLoading(true);
     setError(null);
     try {
       const entries = await listAudioFiles(dir);
-      setFiles(entries);
+      if (request === directoryRequest.current) setFiles(entries);
     } catch (e) {
+      if (request !== directoryRequest.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setFiles([]);
     } finally {
-      setLoading(false);
+      if (request === directoryRequest.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadDir(directory);
+    return () => { directoryRequest.current++; };
   }, [directory, loadDir]);
 
   const handleImportAudio = async () => {
-    const path = await openFileDialog("Import Audio (WAV/MP3)", [
-      { name: "Audio", extensions: ["wav", "mp3"] },
-    ]);
-    if (path) {
-      onLoadClip(selectedTrackId, path);
+    try {
+      const path = await openFileDialog("Import Audio (WAV/MP3)", [
+        { name: "Audio", extensions: ["wav", "mp3"] },
+      ]);
+      if (path) onLoadClip(selectedTrackId, path);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleChooseFolder = async () => {
-    const dir = await openFolderDialog("Alege folder cu fișiere audio");
-    if (dir) {
-      setDirectory(dir);
+    try {
+      const dir = await openFolderDialog("Alege folder cu fișiere audio");
+      if (dir) setDirectory(dir);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -79,10 +90,16 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
       return;
     }
     stopPreview();
+    const request = previewRequest.current;
+    setError(null);
     setPreviewing(path);
     try {
       const buf = await previewAudio(path);
-      if (buf.byteLength === 0) return;
+      if (request !== previewRequest.current) return;
+      if (buf.byteLength === 0) {
+        stopPreview();
+        return;
+      }
       const mime = path.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/wav";
       const blob = new Blob([buf], { type: mime });
       const url = URL.createObjectURL(blob);
@@ -92,6 +109,7 @@ export function Browser({ selectedTrackId, onLoadClip, onLoadBeat }: BrowserProp
       audio.onended = () => stopPreview();
       await audio.play();
     } catch (e) {
+      if (request !== previewRequest.current) return;
       setError(e instanceof Error ? e.message : String(e));
       stopPreview();
     }

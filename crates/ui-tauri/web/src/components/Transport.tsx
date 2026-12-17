@@ -59,10 +59,11 @@ export function Transport({
     }
   };
 
-  const masterL = Math.min(1, Math.max(meters.beat_peak_l, meters.vocal_peak_l));
-  const masterR = Math.min(1, Math.max(meters.beat_peak_r, meters.vocal_peak_r));
-  const masterPeak = Math.max(masterL, masterR);
-  const peakDb = masterPeak > 1e-4 ? (20 * Math.log10(masterPeak)).toFixed(1) : "-inf";
+  const tracks = meters.tracks.slice(0, meters.track_count);
+  const peakL = Math.max(0, ...tracks.map((track) => track.peak_l));
+  const peakR = Math.max(0, ...tracks.map((track) => track.peak_r));
+  const trackPeak = Math.max(peakL, peakR);
+  const peakDb = trackPeak > 1e-4 ? (20 * Math.log10(trackPeak)).toFixed(1) : "-inf";
   const compGr = meters.comp_gr_db.toFixed(1);
 
   return (
@@ -142,15 +143,15 @@ export function Transport({
 
         <div
           className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-[11px]"
-          title="Sample peak (dBFS) și reducere compresor (GR); LUFS/TP real necesită telemetrie MasterBus"
+          title="Vârf maxim pe piste (dBFS) și reducerea compresorului (GR)"
         >
           <span>
             PK{" "}
             <strong
               className={
-                masterPeak > 0.92
+                trackPeak > 0.92
                   ? "text-[var(--negative)]"
-                  : masterPeak > 0.72
+                  : trackPeak > 0.72
                     ? "text-[var(--warn)]"
                     : "text-[var(--positive)]"
               }
@@ -164,8 +165,8 @@ export function Transport({
         </div>
       </div>
 
-      <div className="flex w-36 flex-col gap-1" title="Master Stereo VU">
-        {[masterL, masterR].map((level, idx) => (
+      <div className="flex w-36 flex-col gap-1" title="Maxim stereo pe piste">
+        {[peakL, peakR].map((level, idx) => (
           <div key={idx} className="h-2 w-full overflow-hidden rounded-sm bg-[var(--glass-deep)]">
             <div
               className="h-full transition-[width] duration-75"
