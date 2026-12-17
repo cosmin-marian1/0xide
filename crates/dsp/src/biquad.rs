@@ -98,8 +98,7 @@ impl Biquad {
     }
 
     /// Magnitude response at `f` (finite-view: evaluates |H(e^jw)|).
-    #[cfg(test)]
-    fn magnitude_at(&self, fs: f32, f: f32) -> f32 {
+    pub(crate) fn magnitude_at(&self, fs: f32, f: f32) -> f32 {
         let w = 2.0 * PI * f / fs;
         let (s1, c1) = w.sin_cos();
         let (s2, c2) = (2.0 * w).sin_cos();
