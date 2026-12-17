@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -31,6 +32,7 @@ interface RackProps {
   onUpdateParams: (trackId: TrackId, params: VocalChainParams) => void;
   onToggleDevice: (trackId: TrackId, enabled: boolean[]) => void;
   onReorderDevices: (trackId: TrackId, order: number[]) => void;
+  mixerSlot?: ReactNode;
 }
 
 export function Rack({
@@ -40,6 +42,7 @@ export function Rack({
   onUpdateParams,
   onToggleDevice,
   onReorderDevices,
+  mixerSlot,
 }: RackProps) {
   const [selectedDeviceByTrack, setSelectedDeviceByTrack] = useState<Record<TrackId, number>>({});
   const [removedByTrack, setRemovedByTrack] = useState<Record<TrackId, number[]>>({});
@@ -384,7 +387,12 @@ export function Rack({
           )}
         </div>
 
-        {/* Sumar plugin selectat + deschidere fereastră proprie */}
+        {/* Mixer combinat (FL Studio style) sau sumar plugin */}
+        {mixerSlot ? (
+          <div className="glass-deep flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded">
+            {mixerSlot}
+          </div>
+        ) : (
         <div className="glass-deep flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto rounded p-2.5">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--edge)] pb-1.5">
             <div className="flex min-w-0 items-center gap-2">
@@ -424,6 +432,7 @@ export function Rack({
             Replace.
           </p>
         </div>
+        )}
       </div>
 
       {/* Meniul chevronului (Reset / Delete / Replace) */}

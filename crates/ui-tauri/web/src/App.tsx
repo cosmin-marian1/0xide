@@ -88,7 +88,7 @@ export function App() {
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
   const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
-  const [bottomTab, setBottomTab] = useState<"rack" | "mixer">("rack");
+  const [, setBottomTab] = useState<"rack" | "mixer">("rack");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
@@ -622,61 +622,44 @@ export function App() {
         </div>
       </div>
 
-      {/* Bottom Rack / Mixer */}
-      <section className={`glass-panel flex shrink-0 flex-col border-x-0 border-b-0 ${bottomTab === "rack" ? "h-[min(42vh,392px)]" : "h-48"}`}>
-        <div className="flex h-7 shrink-0 items-center gap-1 border-b border-[var(--edge)] px-2.5">
-          <button
-            className="daw-btn py-0.5 text-[11px]"
-            data-active={bottomTab === "rack"}
-            onClick={() => setBottomTab("rack")}
-          >
-            Chain FX
-          </button>
-          <button
-            className="daw-btn py-0.5 text-[11px]"
-            data-active={bottomTab === "mixer"}
-            onClick={() => setBottomTab("mixer")}
-          >
-            Mixer
-          </button>
-        </div>
+      {/* Bottom Unified Mixer + Chain FX (FL Studio style) */}
+      <section className="glass-panel flex h-[min(42vh,392px)] shrink-0 flex-col border-x-0 border-b-0">
         <div className="min-h-0 flex-1 overflow-hidden">
-          {bottomTab === "rack" ? (
-            <Rack
-              track={selectedTrack}
-              tracks={project.tracks}
-              onSelectTrack={setSelectedTrackId}
-              onUpdateParams={handleUpdateParams}
-              onToggleDevice={(id, enabled) => {
-                setProject((prev) => ({
-                  ...prev,
-                  tracks: prev.tracks.map((t) =>
-                    t.id === id ? { ...t, device_enabled: enabled } : t,
-                  ),
-                }));
-                void dispatch({ SetTrackDeviceEnabled: [id, enabled] });
-              }}
-              onReorderDevices={(id, order) => {
-                setProject((prev) => ({
-                  ...prev,
-                  tracks: prev.tracks.map((t) =>
-                    t.id === id ? { ...t, order } : t,
-                  ),
-                }));
-                void dispatch({ SetTrackOrder: [id, order] });
-              }}
-            />
-          ) : (
-            <Mixer
-              tracks={project.tracks}
-              selectedTrackId={selectedTrack?.id ?? 0}
-              onSelectTrack={setSelectedTrackId}
-              onGainDb={handleGainDb}
-              onMute={handleToggleMute}
-              onSolo={handleToggleSolo}
-              onSend={handleSend}
-            />
-          )}
+          <Rack
+            track={selectedTrack}
+            tracks={project.tracks}
+            onSelectTrack={setSelectedTrackId}
+            onUpdateParams={handleUpdateParams}
+            onToggleDevice={(id, enabled) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === id ? { ...t, device_enabled: enabled } : t,
+                ),
+              }));
+              void dispatch({ SetTrackDeviceEnabled: [id, enabled] });
+            }}
+            onReorderDevices={(id, order) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === id ? { ...t, order } : t,
+                ),
+              }));
+              void dispatch({ SetTrackOrder: [id, order] });
+            }}
+            mixerSlot={
+              <Mixer
+                tracks={project.tracks}
+                selectedTrackId={selectedTrack?.id ?? 0}
+                onSelectTrack={setSelectedTrackId}
+                onGainDb={handleGainDb}
+                onMute={handleToggleMute}
+                onSolo={handleToggleSolo}
+                onSend={handleSend}
+              />
+            }
+          />
         </div>
       </section>
 
