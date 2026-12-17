@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::VocalChainParams;
+use crate::{plugins::PluginInstanceId, VocalChainParams};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -73,6 +73,34 @@ pub enum EngineCommand {
     SetTrackParams(TrackId, VocalChainParams),
     SetTrackOrder(TrackId, [u8; 5]),
     SetTrackDeviceEnabled(TrackId, [bool; 7]),
+    AddPlugin {
+        track: TrackId,
+        id: PluginInstanceId,
+        kind: u16,
+        params: Vec<f32>,
+    },
+    RemovePlugin {
+        track: TrackId,
+        instance: PluginInstanceId,
+    },
+    ReorderPlugins {
+        track: TrackId,
+        order: Vec<PluginInstanceId>,
+    },
+    SetPluginEnabled {
+        track: TrackId,
+        instance: PluginInstanceId,
+        enabled: bool,
+    },
+    SetPluginParams {
+        track: TrackId,
+        instance: PluginInstanceId,
+        params: Vec<f32>,
+    },
+    ResetPlugin {
+        track: TrackId,
+        instance: PluginInstanceId,
+    },
 }
 
 pub const MAX_TRACKS: usize = 16;

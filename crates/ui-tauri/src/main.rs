@@ -17,6 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::eq_response,
             commands::clip_waveform,
             commands::track_clips,
+            commands::plugin_catalog,
+            commands::plugin_meters,
             commands::project_snapshot,
             commands::analysis_input,
             commands::analyze_track,

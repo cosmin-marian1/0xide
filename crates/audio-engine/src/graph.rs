@@ -1,5 +1,7 @@
+use dsp::plugins::{PluginMeter, PluginRack};
 use dsp::{Delay, Device, Reverb, VocalChain, DEFAULT_ORDER, SPECTRUM_FFT_SIZE};
 use rtrb::{Consumer, Producer};
+use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 use shared::{
     MeterSnapshot, TrackId, TrackMeter, VocalChainParams, WaveformPeaks, MAX_TRACKS,
     MAX_WAVEFORM_PEAKS,
@@ -17,10 +19,23 @@ pub(crate) enum Control {
     Replace(usize, Option<Box<RenderTrack>>),
     MoveClips([(usize, Box<RenderTrack>); 2]),
     Settings(usize, Settings),
+    PluginRack(usize, PluginRack),
+    PluginParams(usize, PluginInstanceId, [f32; MAX_PLUGIN_PARAMS], usize),
     RestoreTracks {
         tracks: [Option<Option<Box<RenderTrack>>>; MAX_TRACKS],
         reset_transport: bool,
     },
+}
+
+pub(crate) struct RenderCommand {
+    pub(crate) control: Control,
+    pub(crate) compensation: Option<Box<Compensation>>,
+}
+
+pub(crate) enum Retired {
+    Track(Box<RenderTrack>),
+    Rack(PluginRack),
+    Compensation(Box<Compensation>),
 }
 
 pub(crate) enum Capture {
@@ -69,6 +84,7 @@ pub(crate) struct RenderTrack {
     clips: Vec<(usize, Vec<Frame>)>,
     pub(crate) settings: Settings,
     pub(crate) chain: VocalChain,
+    pub(crate) plugins: PluginRack,
     meter: TrackMeter,
     current_gain: f32,
     gain_step: f32,
@@ -88,6 +104,7 @@ impl RenderTrack {
             frames,
             settings,
             chain,
+            plugins: PluginRack::new(rate as f32),
             current_gain: settings.gain,
             gain_step: 0.0,
             gain_frames_remaining: 0,
@@ -124,12 +141,65 @@ impl RenderTrack {
     }
 }
 
+#[derive(Default)]
+struct TrackDelay {
+    frames: Vec<Frame>,
+    cursor: usize,
+}
+
+impl TrackDelay {
+    fn process(&mut self, frame: Frame) -> Frame {
+        if self.frames.is_empty() {
+            return frame;
+        }
+        let delayed = std::mem::replace(&mut self.frames[self.cursor], frame);
+        self.cursor = (self.cursor + 1) % self.frames.len();
+        delayed
+    }
+}
+
+pub(crate) struct Compensation {
+    delays: [TrackDelay; MAX_TRACKS],
+    latency: usize,
+}
+
+impl Compensation {
+    pub(crate) fn new(latencies: [Option<u32>; MAX_TRACKS]) -> Self {
+        let latency = latencies.iter().flatten().copied().max().unwrap_or(0) as usize;
+        Self {
+            delays: latencies.map(|value| TrackDelay {
+                frames: vec![(0.0, 0.0); value.map_or(0, |value| latency - value as usize)],
+                cursor: 0,
+            }),
+            latency,
+        }
+    }
+
+    fn reset(&mut self) {
+        for delay in &mut self.delays {
+            delay.frames.fill((0.0, 0.0));
+            delay.cursor = 0;
+        }
+    }
+}
+
 pub(crate) struct Mixer {
     pub(crate) tracks: [Option<Box<RenderTrack>>; MAX_TRACKS],
+    pub(crate) compensation: Box<Compensation>,
     reverb: Reverb,
     delay: Delay,
     tail_frames: u32,
     tail_remaining: u32,
+}
+
+#[cfg(test)]
+impl From<Control> for RenderCommand {
+    fn from(control: Control) -> Self {
+        Self {
+            control,
+            compensation: None,
+        }
+    }
 }
 
 impl Mixer {
@@ -140,6 +210,7 @@ impl Mixer {
         delay.set(250.0, 0.35, 1.0);
         Self {
             tracks: std::array::from_fn(|_| None),
+            compensation: Box::new(Compensation::new([None; MAX_TRACKS])),
             reverb,
             delay,
             tail_frames: sample_rate.saturating_mul(3),
@@ -149,6 +220,18 @@ impl Mixer {
 
     pub(crate) fn has_tail(&self) -> bool {
         self.tail_remaining > 0
+    }
+
+    pub(crate) fn latencies(&self) -> [Option<u32>; MAX_TRACKS] {
+        std::array::from_fn(|slot| {
+            self.tracks[slot]
+                .as_ref()
+                .map(|track| track.plugins.latency_samples())
+        })
+    }
+
+    pub(crate) fn render_len(&self) -> usize {
+        self.len().saturating_add(self.compensation.latency)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -203,12 +286,14 @@ impl Mixer {
                 }
             });
             let (left, right) = track.chain.process_frame(left, right);
+            let frame = track.plugins.process_frame(left, right);
+            let (left, right) = self.compensation.delays[slot].process(frame);
             if settings.enabled && !settings.mute && (!soloed || settings.solo) {
                 let left = left * track.current_gain;
                 let right = right * track.current_gain;
                 mix.0 += left;
                 mix.1 += right;
-                if has_audio {
+                if has_audio || self.compensation.latency != 0 {
                     reverb_in.0 += left * settings.reverb_send;
                     reverb_in.1 += right * settings.reverb_send;
                     delay_in.0 += left * settings.delay_send;
@@ -237,6 +322,7 @@ impl Mixer {
     }
 
     fn reset(&mut self) {
+        self.compensation.reset();
         if self.has_tail() {
             self.reverb.reset();
             self.delay.reset();
@@ -244,6 +330,14 @@ impl Mixer {
         }
         for track in self.tracks.iter_mut().flatten() {
             track.chain.reset();
+            let mut ids = [0; MAX_PLUGIN_INSTANCES];
+            let count = track.plugins.len();
+            for (slot, id) in track.plugins.ids().enumerate() {
+                ids[slot] = id;
+            }
+            for id in &ids[..count] {
+                let _ = track.plugins.reset(*id);
+            }
             track.current_gain = track.settings.gain;
             track.gain_frames_remaining = 0;
         }
@@ -352,15 +446,19 @@ impl SpectrumTap {
     }
 }
 
+type TrackPluginMeters = [Option<(PluginInstanceId, PluginMeter)>; MAX_PLUGIN_INSTANCES];
+pub(crate) type PluginMeters = [Option<(TrackId, TrackPluginMeters)>; MAX_TRACKS];
+
 pub(crate) struct Graph {
     pub(crate) spectrum: SpectrumTap,
     pub(crate) tracks: Mixer,
-    pub(crate) control: Consumer<Control>,
-    pub(crate) retired: Producer<Box<RenderTrack>>,
+    pub(crate) control: Consumer<RenderCommand>,
+    pub(crate) retired: Producer<Retired>,
     pub(crate) input: Consumer<f32>,
     pub(crate) recorded: Producer<Capture>,
     pub(crate) recording_sink: Option<Producer<Frame>>,
     pub(crate) meters: triple_buffer::Input<MeterSnapshot>,
+    pub(crate) plugin_meters: triple_buffer::Input<PluginMeters>,
     pub(crate) waveform: LiveWaveform,
     pub(crate) sample_rate: u32,
     pub(crate) cursor: usize,
@@ -385,11 +483,19 @@ impl Graph {
         channels: usize,
     ) {
         // Leave commands queued when the control thread has not reclaimed old tracks.
-        while self.retired.slots() >= MAX_TRACKS {
-            let Ok(command) = self.control.pop() else {
+        while self.retired.slots() > MAX_TRACKS {
+            let Ok(RenderCommand {
+                control,
+                compensation,
+            }) = self.control.pop()
+            else {
                 break;
             };
-            match command {
+            if let Some(compensation) = compensation {
+                let old = std::mem::replace(&mut self.tracks.compensation, compensation);
+                let _ = self.retired.push(Retired::Compensation(old));
+            }
+            match control {
                 Control::Play => self.playing = true,
                 Control::Stop => {
                     self.playing = false;
@@ -410,7 +516,7 @@ impl Graph {
                     }
                     let id = track.id;
                     if let Some(old) = self.tracks.tracks[slot].replace(track) {
-                        let _ = self.retired.push(old);
+                        let _ = self.retired.push(Retired::Track(old));
                     }
                     let _ = self.recorded.push(Capture::Start(id));
                     self.recording = Some(slot);
@@ -427,14 +533,14 @@ impl Graph {
                 Control::Replace(slot, next) => {
                     if let Some(old) = std::mem::replace(&mut self.tracks.tracks[slot], next) {
                         self.waveform.clear_track(old.id);
-                        let _ = self.retired.push(old);
+                        let _ = self.retired.push(Retired::Track(old));
                     }
                 }
                 Control::MoveClips(tracks) => {
                     for (slot, next) in tracks {
                         if let Some(old) = self.tracks.tracks[slot].replace(next) {
                             self.waveform.clear_track(old.id);
-                            let _ = self.retired.push(old);
+                            let _ = self.retired.push(Retired::Track(old));
                         }
                     }
                 }
@@ -448,7 +554,7 @@ impl Graph {
                                 std::mem::replace(&mut self.tracks.tracks[slot], next)
                             {
                                 self.waveform.clear_track(old.id);
-                                let _ = self.retired.push(old);
+                                let _ = self.retired.push(Retired::Track(old));
                             }
                         }
                     }
@@ -460,6 +566,19 @@ impl Graph {
                     } else {
                         self.cursor = self.cursor.min(self.tracks.len());
                     }
+                }
+                Control::PluginParams(slot, id, params, len) => {
+                    if let Some(track) = &mut self.tracks.tracks[slot] {
+                        if track.plugins.ids().any(|instance| instance == id) {
+                            let _ = track.plugins.set_params(id, &params[..len]);
+                        }
+                    }
+                }
+                Control::PluginRack(slot, mut rack) => {
+                    if let Some(track) = &mut self.tracks.tracks[slot] {
+                        std::mem::swap(&mut track.plugins, &mut rack);
+                    }
+                    let _ = self.retired.push(Retired::Rack(rack));
                 }
                 Control::Settings(slot, settings) => {
                     if let Some(track) = &mut self.tracks.tracks[slot] {
@@ -493,7 +612,7 @@ impl Graph {
         }
 
         let soloed = self.tracks.soloed();
-        let clip_len = self.tracks.len();
+        let clip_len = self.tracks.render_len();
         for output in data.chunks_exact_mut(channels) {
             let input = self.input.pop().unwrap_or(0.0);
             let mut mixed = (0.0, 0.0);
@@ -564,6 +683,17 @@ impl Graph {
         snapshot.is_recording = self.recording.is_some();
         snapshot.recording_error = self.recording_error;
         self.meters.write(snapshot);
+        let mut plugin_snapshot = [None; MAX_TRACKS];
+        for (index, track) in self.tracks.tracks.iter().enumerate() {
+            if let Some(track) = track {
+                let mut meters = [None; MAX_PLUGIN_INSTANCES];
+                for (slot, id) in track.plugins.ids().enumerate() {
+                    meters[slot] = track.plugins.meter(id).map(|meter| (id, meter));
+                }
+                plugin_snapshot[index] = Some((track.id, meters));
+            }
+        }
+        self.plugin_meters.write(plugin_snapshot);
         self.waveform.publish();
     }
 }
@@ -572,6 +702,41 @@ impl Graph {
 mod tests {
     use super::*;
     use rtrb::RingBuffer;
+
+    #[test]
+    fn compensation_aligns_dry_audio_with_a_delayed_track() {
+        let mut mixer = Mixer::empty(48_000);
+        use shared::plugins::{default_params, descriptor, PLUGIN_KIND_PITCH_CORRECT};
+
+        for (slot, amplitude) in [0.25, 0.5].into_iter().enumerate() {
+            mixer.tracks[slot] = Some(Box::new(RenderTrack::new(
+                TrackId(slot as u32),
+                vec![(amplitude, amplitude)],
+                Settings::default(),
+                48_000,
+            )));
+        }
+        let kind = PLUGIN_KIND_PITCH_CORRECT;
+        let mut params = default_params(kind).unwrap();
+        let mix_index = descriptor(kind)
+            .unwrap()
+            .params
+            .iter()
+            .position(|param| param.key == "mix")
+            .unwrap();
+        params[mix_index] = 0.0;
+        let rack = &mut mixer.tracks[1].as_mut().unwrap().plugins;
+        rack.add(1, dsp::plugins::create_plugin(kind, &params).unwrap())
+            .unwrap();
+        let latency = rack.latency_samples() as usize;
+        assert_eq!(latency, 1023);
+        *mixer.compensation = Compensation::new(mixer.latencies());
+        assert_eq!(mixer.render_len(), latency + 1);
+        for index in 0..latency {
+            assert_eq!(mixer.frame(index, None, false, None), (0.0, 0.0));
+        }
+        assert_eq!(mixer.frame(latency, None, false, None), (0.75, 0.75));
+    }
 
     #[test]
     fn aux_delay_receives_post_fader_audio_and_renders_after_clip_end() {
@@ -603,7 +768,7 @@ mod tests {
 
     struct TestGraph {
         graph: Graph,
-        commands: rtrb::Producer<Control>,
+        commands: rtrb::Producer<RenderCommand>,
         microphone: rtrb::Producer<f32>,
         take: rtrb::Consumer<Capture>,
         snapshot: triple_buffer::Output<MeterSnapshot>,
@@ -640,6 +805,7 @@ mod tests {
             recorded,
             recording_sink: None,
             meters,
+            plugin_meters: triple_buffer::triple_buffer(&[None; MAX_TRACKS]).0,
             waveform: LiveWaveform::new(waveform, 48_000),
             sample_rate: 48_000,
             recording_error: false,
@@ -671,7 +837,7 @@ mod tests {
         let (record_sink, mut recorded_frames) = RingBuffer::<Frame>::new(16);
         let capture = RenderTrack::new(TrackId(1), Vec::new(), Settings::default(), 48_000);
         assert!(commands
-            .push(Control::StartRecord(1, Box::new(capture), record_sink))
+            .push((Control::StartRecord(1, Box::new(capture), record_sink)).into())
             .is_ok());
         let mut output = [0.0_f32; 2];
         graph.render(&mut output, 2);
@@ -687,7 +853,9 @@ mod tests {
         assert_eq!(recorded_frames.pop(), Ok((0.5, 0.5)));
         assert_eq!(peaks.read().unwrap().frame_count, 2);
 
-        assert!(commands.push(Control::InputMonitoring(true)).is_ok());
+        assert!(commands
+            .push((Control::InputMonitoring(true)).into())
+            .is_ok());
         microphone.push(0.25).unwrap();
         graph.render(&mut output, 2);
         assert_eq!(output, [0.25, 0.25]);
@@ -695,7 +863,7 @@ mod tests {
         assert_eq!(peaks.read().unwrap().frame_count, 3);
         assert!(!snapshot.read().recording_error);
 
-        assert!(commands.push(Control::Stop).is_ok());
+        assert!(commands.push((Control::Stop).into()).is_ok());
         graph.render(&mut output, 2);
         assert!(matches!(take.pop().unwrap(), Capture::Stop));
         assert!(!snapshot.read().is_recording);
@@ -716,7 +884,7 @@ mod tests {
         let (record_sink, _recorded_frames) = RingBuffer::<Frame>::new(2);
         let capture = RenderTrack::new(TrackId(1), Vec::new(), Settings::default(), 48_000);
         assert!(commands
-            .push(Control::StartRecord(1, Box::new(capture), record_sink))
+            .push((Control::StartRecord(1, Box::new(capture), record_sink)).into())
             .is_ok());
         let mut output = [0.0_f32; 2];
         graph.render(&mut output, 2);
