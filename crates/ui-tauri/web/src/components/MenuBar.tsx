@@ -1,10 +1,12 @@
-import { Command, Moon, Sparkles, Sun } from "lucide-react";
+import { Command, Moon, PanelLeft, Sparkles, Sun } from "lucide-react";
 import { useState } from "react";
 
 interface MenuBarProps {
   theme: "dark" | "light";
   dirty: boolean;
+  browserOpen: boolean;
   aiOpen: boolean;
+  onToggleBrowser: () => void;
   onToggleAi: () => void;
   onToggleTheme: () => void;
   onOpenPalette: () => void;
@@ -15,7 +17,9 @@ interface MenuBarProps {
 export function MenuBar({
   theme,
   dirty,
+  browserOpen,
   aiOpen,
+  onToggleBrowser,
   onToggleAi,
   onToggleTheme,
   onOpenPalette,
@@ -104,6 +108,17 @@ export function MenuBar({
       </div>
 
       <div className="flex items-center gap-2">
+        <button
+          className="daw-btn"
+          data-active={browserOpen}
+          aria-expanded={browserOpen}
+          aria-controls="browser-sidebar"
+          onClick={onToggleBrowser}
+          title="Arată / ascunde Browser (Ctrl+B)"
+        >
+          <PanelLeft size={13} />
+          Browser
+        </button>
         <button
           className="daw-btn"
           data-active={aiOpen}

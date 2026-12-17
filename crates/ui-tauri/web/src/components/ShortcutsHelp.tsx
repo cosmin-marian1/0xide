@@ -15,6 +15,7 @@ const SHORTCUTS = [
   ["Ctrl+Z", "Undo"],
   ["Ctrl+Shift+Z", "Redo"],
   ["Ctrl+K", "Paletă de comenzi"],
+  ["Ctrl+B", "Arată / ascunde Browserul"],
   ["?", "Afișează / ascunde scurtături"],
   ["Esc", "Stop / Închide dialog"],
 ];

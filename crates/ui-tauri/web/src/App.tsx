@@ -93,6 +93,7 @@ export function App() {
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [hasRecovery, setHasRecovery] = useState(false);
   const autosaveInFlightRef = useRef(false);
@@ -361,8 +362,14 @@ export function App() {
         label: "Deschide Mixer",
         run: () => setBottomTab("mixer"),
       },
+      {
+        id: "toggle-browser",
+        label: browserOpen ? "Ascunde Browserul" : "Arată Browserul",
+        shortcut: "Ctrl+B",
+        run: () => setBrowserOpen((v) => !v),
+      },
     ],
-    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme],
+    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme, browserOpen],
   );
 
   useEffect(() => {
@@ -376,6 +383,11 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setBrowserOpen((v) => !v);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -431,7 +443,9 @@ export function App() {
       <MenuBar
         theme={theme}
         dirty={dirty}
+        browserOpen={browserOpen}
         aiOpen={aiOpen}
+        onToggleBrowser={() => setBrowserOpen((v) => !v)}
         onToggleAi={() => setAiOpen((open) => !open)}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -543,20 +557,23 @@ export function App() {
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Browser
-          selectedTrackId={selectedTrack?.id}
-          onImport={() => void handleImportAudio()}
-          onLoadClip={(trackId, path) => {
-            void dispatch({ LoadClip: [trackId, path] }).then((loaded) => {
-              if (loaded) setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
-            });
-          }}
-          onLoadBeat={(path) => {
-            void dispatch({ LoadBeat: path }).then((loaded) => {
-              if (loaded) setStatusMsg(`Beat încărcat: ${path}`);
-            });
-          }}
-        />
+        <div id="browser-sidebar" className={browserOpen ? "flex shrink-0" : "hidden"}>
+          <Browser
+            selectedTrackId={selectedTrack?.id}
+            onClose={() => setBrowserOpen(false)}
+            onImport={() => void handleImportAudio()}
+            onLoadClip={(trackId, path) => {
+              void dispatch({ LoadClip: [trackId, path] }).then((loaded) => {
+                if (loaded) setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
+              });
+            }}
+            onLoadBeat={(path) => {
+              void dispatch({ LoadBeat: path }).then((loaded) => {
+                if (loaded) setStatusMsg(`Beat încărcat: ${path}`);
+              });
+            }}
+          />
+        </div>
 
         <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2">
           <PlaylistWithTelemetry
@@ -606,7 +623,7 @@ export function App() {
       </div>
 
       {/* Bottom Rack / Mixer */}
-      <section className={`glass-panel flex shrink-0 flex-col border-x-0 border-b-0 ${bottomTab === "rack" ? "h-[min(36vh,340px)]" : "h-48"}`}>
+      <section className={`glass-panel flex shrink-0 flex-col border-x-0 border-b-0 ${bottomTab === "rack" ? "h-[min(42vh,392px)]" : "h-48"}`}>
         <div className="flex h-7 shrink-0 items-center gap-1 border-b border-[var(--edge)] px-2.5">
           <button
             className="daw-btn py-0.5 text-[11px]"

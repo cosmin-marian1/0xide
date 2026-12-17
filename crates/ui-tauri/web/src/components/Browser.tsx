@@ -1,4 +1,12 @@
-import { FileAudio, FolderOpen, Play, Search, Square, Upload } from "lucide-react";
+import {
+  FileAudio,
+  FolderOpen,
+  PanelLeftClose,
+  Play,
+  Search,
+  Square,
+  Upload,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listAudioFiles,
@@ -14,9 +22,16 @@ interface BrowserProps {
   onImport: () => void;
   onLoadClip: (trackId: TrackId, path: string) => void;
   onLoadBeat: (path: string) => void;
+  onClose?: () => void;
 }
 
-export function Browser({ selectedTrackId, onImport, onLoadClip, onLoadBeat }: BrowserProps) {
+export function Browser({
+  selectedTrackId,
+  onImport,
+  onLoadClip,
+  onLoadBeat,
+  onClose,
+}: BrowserProps) {
   const [directory, setDirectory] = useState(() => isTauriRuntime() ? "" : "Samples");
   const [files, setFiles] = useState<AudioFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -113,11 +128,23 @@ export function Browser({ selectedTrackId, onImport, onLoadClip, onLoadBeat }: B
 
   return (
     <aside className="glass-panel flex w-56 shrink-0 flex-col gap-2 border-y-0 border-l-0 p-2.5">
-      <div className="flex items-center justify-between text-xs font-semibold text-[var(--fg)]">
+      <div className="flex items-center justify-between gap-1 text-xs font-semibold text-[var(--fg)]">
         <span>Browser</span>
-        {selectedTrackId !== undefined && (
-          <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
-        )}
+        <div className="flex items-center gap-1">
+          {selectedTrackId !== undefined && (
+            <span className="font-mono-num text-[11px] text-[var(--fg-2)]">T{selectedTrackId}</span>
+          )}
+          {onClose && (
+            <button
+              className="rounded p-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
+              onClick={onClose}
+              title="Ascunde Browserul (Ctrl+B)"
+              aria-label="Ascunde Browserul"
+            >
+              <PanelLeftClose size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
       <button

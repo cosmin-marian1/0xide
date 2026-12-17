@@ -221,6 +221,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
   background: var(--edge);
   border-radius: 3px;
 }
+::-webkit-scrollbar-thumb:hover {
+  background: var(--acc);
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,
