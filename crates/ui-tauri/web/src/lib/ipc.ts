@@ -284,6 +284,31 @@ export async function loadProject(path: string): Promise<void> {
   await invoke<void>("load_project", { path });
 }
 
+export interface AudioFileEntry {
+  name: string;
+  path: string;
+}
+
+export async function listAudioFiles(
+  directory: string,
+): Promise<AudioFileEntry[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { name: "trap_beat_140.wav", path: `${directory}/trap_beat_140.wav` },
+      { name: "lofi_chords_88.wav", path: `${directory}/lofi_chords_88.wav` },
+      { name: "vocal_take_01.wav", path: `${directory}/vocal_take_01.wav` },
+      { name: "vocal_adlib_02.wav", path: `${directory}/vocal_adlib_02.wav` },
+      { name: "808_sub_c.wav", path: `${directory}/808_sub_c.wav` },
+    ];
+  }
+  return invoke<AudioFileEntry[]>("list_audio_files", { directory });
+}
+
+export async function previewAudio(path: string): Promise<ArrayBuffer> {
+  if (!isTauriRuntime()) return new ArrayBuffer(0);
+  return invoke<ArrayBuffer>("preview_audio", { path });
+}
+
 export async function autosaveProject(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>("autosave_project", { path });
