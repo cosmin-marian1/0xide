@@ -12,7 +12,7 @@ pub mod pitch;
 mod rack;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
-pub use dynamics::Pressure5Plugin;
+pub use dynamics::{Pressure5Plugin, VariMuPlugin};
 pub use factory::create_plugin;
 pub use pitch::{
     PitchCorrectPlugin, PitchDetection, PitchDetector, PITCH_CORRECT_LATENCY_SAMPLES,
