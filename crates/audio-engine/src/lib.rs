@@ -16,6 +16,7 @@ use dsp::{is_valid_order, Device, SpectrumAnalyzer, DEFAULT_ORDER, SPECTRUM_FFT_
 use graph::{Capture, Control, Graph, LiveWaveform, Mixer, RenderTrack, Settings, SpectrumTap};
 use recording::{RecordingSink, RecordingSummary};
 use rtrb::{Consumer, Producer, RingBuffer};
+use shared::plugins::PluginInstanceSettings;
 use shared::{
     AuxBus, ClipId, EngineCommand, MeterSnapshot, TrackId, TrackKind, TrackMeter, VocalChainParams,
     WaveformPeaks, MAX_TRACKS,
@@ -57,6 +58,7 @@ struct Track {
     kind: TrackKind,
     clips: Vec<Clip>,
     settings: Settings,
+    plugins: Vec<PluginInstanceSettings>,
 }
 
 impl Track {
@@ -66,6 +68,7 @@ impl Track {
             name,
             kind,
             clips: Vec::new(),
+            plugins: Vec::new(),
             settings: Settings {
                 params: match kind {
                     TrackKind::Audio => Settings::default().params,
@@ -128,6 +131,7 @@ pub struct TrackSnapshot {
     pub name: String,
     pub kind: TrackKind,
     pub clips: Vec<ClipSnapshot>,
+    pub plugins: Vec<PluginInstanceSettings>,
     pub params: VocalChainParams,
     pub order: [u8; 5],
     pub device_enabled: [bool; 7],
@@ -702,6 +706,7 @@ impl Engine {
                         name: clip.name.to_string(),
                     })
                     .collect(),
+                plugins: track.plugins.clone(),
                 params: track.settings.params,
                 order: track.settings.order.map(Device::id),
                 device_enabled: track.settings.device_enabled,

@@ -100,6 +100,7 @@ pub async fn project_snapshot(state: State<'_, EngineState>) -> Result<Value, St
             json!({
                 "id": track.id, "name": track.name, "kind": track.kind, "clips": clips,
                 "params": track.params, "order": track.order, "device_enabled": track.device_enabled,
+                "plugins": track.plugins,
                 "gain": track.gain, "reverb_send": track.reverb_send, "delay_send": track.delay_send,
                 "enabled": track.enabled, "mute": track.mute, "solo": track.solo,
             })

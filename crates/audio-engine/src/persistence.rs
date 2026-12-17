@@ -6,10 +6,11 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use shared::plugins::{params_in_range, MAX_PLUGIN_INSTANCES};
 
 use super::*;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -30,6 +31,8 @@ struct SavedTrack {
     kind: TrackKind,
     settings: Settings,
     clips: Vec<SavedClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<PluginInstanceSettings>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,6 +148,7 @@ fn write_project(project: &Project, path: &Path) -> Result<()> {
                 name: track.name.clone(),
                 kind: track.kind,
                 settings: track.settings,
+                plugins: track.plugins.clone(),
                 clips: track
                     .clips
                     .iter()
@@ -238,7 +242,7 @@ fn read_project(path: &Path) -> Result<Project> {
     if manifest.checksum.take() != Some(checksum(&serde_json::to_vec(&manifest)?)) {
         return Err("Project manifest checksum mismatch".into());
     }
-    if manifest.schema_version != VERSION
+    if !(1..=VERSION).contains(&manifest.schema_version)
         || !(40.0..=240.0).contains(&manifest.bpm)
         || manifest.audio_directory.is_empty()
         || !manifest
@@ -284,6 +288,14 @@ fn read_project(path: &Path) -> Result<Project> {
         if !track_ids.insert(saved.id) {
             return Err("Duplicate project track ID".into());
         }
+        let mut plugin_ids = HashSet::new();
+        if saved.plugins.len() > MAX_PLUGIN_INSTANCES
+            || saved.plugins.iter().any(|plugin| {
+                !plugin_ids.insert(plugin.id) || !params_in_range(plugin.kind, &plugin.params)
+            })
+        {
+            return Err("Invalid project plugin rack".into());
+        }
         let mut clips = Vec::with_capacity(saved.clips.len());
         for clip in saved.clips {
             let source = sources
@@ -313,6 +325,7 @@ fn read_project(path: &Path) -> Result<Project> {
             kind: saved.kind,
             clips,
             settings: saved.settings,
+            plugins: saved.plugins,
         });
     }
     Ok(Project {
@@ -350,8 +363,29 @@ mod tests {
             engine.project.next_clip_id = 1;
             engine.export_wav(&directory.join("before.wav"))?;
             engine.save_project(&path)?;
+            let mut legacy: Manifest = serde_json::from_slice(&fs::read(&path)?)?;
+            legacy.schema_version = 1;
+            legacy.checksum = None;
+            legacy.checksum = Some(checksum(&serde_json::to_vec(&legacy)?));
+            fs::write(&path, serde_json::to_vec(&legacy)?)?;
+            engine.load_project(&path)?;
+            assert!(engine.project_snapshot().tracks[0].plugins.is_empty());
+
+            let plugin = PluginInstanceSettings {
+                id: 1,
+                kind: 107,
+                enabled: true,
+                params: shared::plugins::default_params(107).unwrap(),
+            };
+            engine.project.tracks[0]
+                .as_mut()
+                .unwrap()
+                .plugins
+                .push(plugin.clone());
             engine.send_command(EngineCommand::SetTempo(100.0))?;
             engine.save_project(&path)?;
+            engine.load_project(&path)?;
+            assert_eq!(engine.project_snapshot().tracks[0].plugins, [plugin]);
             engine.load_project(&path.with_extension("0x.bak"))?;
             assert_eq!(engine.project_snapshot().bpm, 96.0);
             engine.export_wav(&directory.join("after.wav"))?;
