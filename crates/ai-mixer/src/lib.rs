@@ -90,6 +90,12 @@ Available actions (exact "op" names and field names; numbers are finite JSON num
 - {"op":"move_clip","clip":3,"target_track":2,"start_sec":4.0}
 - {"op":"trim_clip","track":0,"start_sec":1.0,"end_sec":12.0}          // trim the track's single clip; seconds are relative to clip start (0..dur_sec)
 - {"op":"delete_clip_range","track":0,"start_sec":1.0,"end_sec":2.5}   // delete a range from the track's single clip; seconds relative to clip start
+- {"op":"add_plugin","track":1,"kind":101,"params":[...]}              // 0xide Plugin Suite: kind 100..119; params optional (defaults used if omitted)
+- {"op":"remove_plugin","track":1,"instance":1}
+- {"op":"reorder_plugins","track":1,"order":[2,1]}
+- {"op":"set_plugin_enabled","track":1,"instance":1,"enabled":false}
+- {"op":"set_plugin_params","track":1,"instance":1,"params":[...]}
+- {"op":"reset_plugin","track":1,"instance":1}
 
 Rules:
 - Only act on tracks and clips that exist in the current project state (except add_track).
@@ -644,6 +650,86 @@ impl AiMixer {
                     return Err("Rejected move_clip: start_sec must be between 0 and 86400".into());
                 }
             }
+            ChatAction::AddPlugin {
+                track,
+                kind,
+                params,
+            } => {
+                require_track(*track)?;
+                let track_ctx = project.tracks.iter().find(|t| t.id == *track);
+                if let Some(t) = track_ctx {
+                    if t.plugins.len() >= shared::plugins::MAX_PLUGIN_INSTANCES {
+                        return Err(format!(
+                            "Rejected add_plugin: track #{} already has {} plugins",
+                            track.0,
+                            shared::plugins::MAX_PLUGIN_INSTANCES
+                        ));
+                    }
+                }
+                let defaults = shared::plugins::default_params(*kind)
+                    .ok_or_else(|| format!("Rejected add_plugin: unknown plugin kind {kind}"))?;
+                if let Some(raw) = params {
+                    *raw = validate_plugin_params(*kind, raw)
+                        .map_err(|e| format!("Rejected add_plugin: {e}"))?;
+                } else {
+                    *params = Some(defaults);
+                }
+            }
+            ChatAction::RemovePlugin { track, instance }
+            | ChatAction::SetPluginEnabled {
+                track, instance, ..
+            }
+            | ChatAction::ResetPlugin { track, instance } => {
+                require_track(*track)?;
+                let has_inst = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == *track)
+                    .is_some_and(|t| t.plugins.iter().any(|p| p.id == *instance));
+                if !has_inst {
+                    return Err(format!(
+                        "Rejected plugin action: unknown plugin instance #{instance} on track #{}",
+                        track.0
+                    ));
+                }
+            }
+            ChatAction::ReorderPlugins { track, order } => {
+                require_track(*track)?;
+                let existing: Vec<u32> = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == *track)
+                    .map(|t| t.plugins.iter().map(|p| p.id).collect())
+                    .unwrap_or_default();
+                if order.len() != existing.len()
+                    || !existing.iter().all(|id| order.contains(id))
+                {
+                    return Err(format!(
+                        "Rejected reorder_plugins: order must be a permutation of track #{} plugins",
+                        track.0
+                    ));
+                }
+            }
+            ChatAction::SetPluginParams {
+                track,
+                instance,
+                params,
+            } => {
+                require_track(*track)?;
+                let inst = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == *track)
+                    .and_then(|t| t.plugins.iter().find(|p| p.id == *instance))
+                    .ok_or_else(|| {
+                        format!(
+                            "Rejected set_plugin_params: unknown plugin instance #{instance} on track #{}",
+                            track.0
+                        )
+                    })?;
+                *params = validate_plugin_params(inst.kind, params)
+                    .map_err(|e| format!("Rejected set_plugin_params: {e}"))?;
+            }
         }
         if let ChatAction::TrimClip {
             track,
@@ -1118,6 +1204,7 @@ mod tests {
                     params: VocalChainParams::default(),
                     order: [0, 1, 2, 3, 4],
                     device_enabled: [true; 7],
+                    plugins: Vec::new(),
                     clips: vec![shared::ProjectClipContext {
                         id: ClipId(0),
                         name: "beat.wav".into(),
@@ -1139,6 +1226,7 @@ mod tests {
                     params: VocalChainParams::default(),
                     order: [0, 1, 2, 3, 4],
                     device_enabled: [true; 7],
+                    plugins: Vec::new(),
                     clips: Vec::new(),
                     analysis: None,
                 },
@@ -1155,6 +1243,7 @@ mod tests {
                     params: VocalChainParams::default(),
                     order: [0, 1, 2, 3, 4],
                     device_enabled: [true; 7],
+                    plugins: Vec::new(),
                     clips: Vec::new(),
                     analysis: None,
                 },

@@ -111,6 +111,8 @@ pub struct ProjectTrackContext {
     pub params: VocalChainParams,
     pub order: [u8; 5],
     pub device_enabled: [bool; 7],
+    #[serde(default)]
+    pub plugins: Vec<crate::plugins::PluginInstanceSettings>,
     pub clips: Vec<ProjectClipContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<AudioAnalysisReport>,
@@ -242,6 +244,34 @@ pub enum ChatAction {
         track: TrackId,
         start_sec: f32,
         end_sec: f32,
+    },
+    AddPlugin {
+        track: TrackId,
+        kind: u16,
+        #[serde(default)]
+        params: Option<Vec<f32>>,
+    },
+    RemovePlugin {
+        track: TrackId,
+        instance: crate::plugins::PluginInstanceId,
+    },
+    ReorderPlugins {
+        track: TrackId,
+        order: Vec<crate::plugins::PluginInstanceId>,
+    },
+    SetPluginEnabled {
+        track: TrackId,
+        instance: crate::plugins::PluginInstanceId,
+        enabled: bool,
+    },
+    SetPluginParams {
+        track: TrackId,
+        instance: crate::plugins::PluginInstanceId,
+        params: Vec<f32>,
+    },
+    ResetPlugin {
+        track: TrackId,
+        instance: crate::plugins::PluginInstanceId,
     },
 }
 

@@ -214,6 +214,61 @@ export function chatActionsToCommands(
           DeleteClipRange: [action.track, action.start_sec, action.end_sec],
         });
         break;
+      case "add_plugin": {
+        if (!requireTrack(action.track)) break;
+        const maxInst = tracks.reduce(
+          (acc, t) => Math.max(acc, ...(t.plugins ?? []).map((p) => p.id)),
+          0,
+        );
+        const newInstId = maxInst + commands.length + 1;
+        commands.push({
+          AddPlugin: {
+            track: action.track,
+            id: newInstId,
+            kind: action.kind,
+            params: action.params ?? [],
+          },
+        });
+        break;
+      }
+      case "remove_plugin":
+        if (!requireTrack(action.track)) break;
+        commands.push({
+          RemovePlugin: { track: action.track, instance: action.instance },
+        });
+        break;
+      case "reorder_plugins":
+        if (!requireTrack(action.track)) break;
+        commands.push({
+          ReorderPlugins: { track: action.track, order: action.order },
+        });
+        break;
+      case "set_plugin_enabled":
+        if (!requireTrack(action.track)) break;
+        commands.push({
+          SetPluginEnabled: {
+            track: action.track,
+            instance: action.instance,
+            enabled: action.enabled,
+          },
+        });
+        break;
+      case "set_plugin_params":
+        if (!requireTrack(action.track)) break;
+        commands.push({
+          SetPluginParams: {
+            track: action.track,
+            instance: action.instance,
+            params: action.params,
+          },
+        });
+        break;
+      case "reset_plugin":
+        if (!requireTrack(action.track)) break;
+        commands.push({
+          ResetPlugin: { track: action.track, instance: action.instance },
+        });
+        break;
       default:
         rejected.push(`Unsupported action: ${JSON.stringify(action)}`);
     }
@@ -274,5 +329,17 @@ export function chatActionLabel(action: ChatAction): string {
       return `Track #${action.track}: trim to ${fixed(action.start_sec, 2)}–${fixed(action.end_sec, 2)}s`;
     case "delete_clip_range":
       return `Track #${action.track}: delete ${fixed(action.start_sec, 2)}–${fixed(action.end_sec, 2)}s`;
+    case "add_plugin":
+      return `Track #${action.track}: add plugin kind #${action.kind}`;
+    case "remove_plugin":
+      return `Track #${action.track}: remove plugin #${action.instance}`;
+    case "reorder_plugins":
+      return `Track #${action.track}: reorder plugins [${action.order.join(", ")}]`;
+    case "set_plugin_enabled":
+      return `Track #${action.track}: ${action.enabled ? "enable" : "bypass"} plugin #${action.instance}`;
+    case "set_plugin_params":
+      return `Track #${action.track}: update plugin #${action.instance} params`;
+    case "reset_plugin":
+      return `Track #${action.track}: reset plugin #${action.instance}`;
   }
 }

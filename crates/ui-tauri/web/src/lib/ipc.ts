@@ -37,13 +37,14 @@ export interface PluginInstanceSettings {
 
 export interface PluginMeter {
   id: PluginInstanceId;
+  active: boolean;
   gain_reduction_db: number;
   input_peak: number;
   output_peak: number;
-  detected_pitch_hz?: number;
-  target_pitch_hz?: number;
-  confidence?: number;
-  band_gr_db?: number[];
+  value_a: number;
+  value_b: number;
+  value_c: number;
+  value_d: number;
 }
 
 export interface EqBand {
@@ -657,7 +658,13 @@ export type ChatAction =
   | { op: "split_clip"; track: TrackId; clip: ClipId; at_sec: number }
   | { op: "move_clip"; clip: ClipId; target_track: TrackId; start_sec: number }
   | { op: "trim_clip"; track: TrackId; start_sec: number; end_sec: number }
-  | { op: "delete_clip_range"; track: TrackId; start_sec: number; end_sec: number };
+  | { op: "delete_clip_range"; track: TrackId; start_sec: number; end_sec: number }
+  | { op: "add_plugin"; track: TrackId; kind: number; params?: number[] }
+  | { op: "remove_plugin"; track: TrackId; instance: PluginInstanceId }
+  | { op: "reorder_plugins"; track: TrackId; order: PluginInstanceId[] }
+  | { op: "set_plugin_enabled"; track: TrackId; instance: PluginInstanceId; enabled: boolean }
+  | { op: "set_plugin_params"; track: TrackId; instance: PluginInstanceId; params: number[] }
+  | { op: "reset_plugin"; track: TrackId; instance: PluginInstanceId };
 
 export interface AiChatRequest {
   provider: Provider;

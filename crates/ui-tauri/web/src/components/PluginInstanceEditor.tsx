@@ -20,6 +20,7 @@ import {
   saveUserPreset,
   type PluginUserPreset,
 } from "../lib/pluginCatalog";
+import { PitchCorrectHeader } from "./PitchCorrectHeader";
 
 interface PluginInstanceEditorProps {
   trackId: TrackId;
@@ -219,6 +220,19 @@ export function PluginInstanceEditor({
           </button>
         </div>
       </div>
+
+      {/* Dedicated P01c Pitch Correct Live Visualization & Scale Keyboard */}
+      {descriptor.kind === 100 && (
+        <PitchCorrectHeader
+          descriptor={descriptor}
+          params={instance.params}
+          meter={meter}
+          onSetParamByKey={(key, val) => {
+            const idx = descriptor.params.findIndex((p) => p.key === key);
+            if (idx >= 0) setParamAt(idx, descriptor.params[idx], val);
+          }}
+        />
+      )}
 
       {/* Live Meter Bar */}
       <div className="flex items-center gap-3 rounded-lg border border-[var(--line-soft)] bg-[var(--bg-0)]/70 px-2.5 py-1.5 text-[10px]">
