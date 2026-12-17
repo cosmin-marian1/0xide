@@ -123,7 +123,11 @@ impl DspPlugin for ChorusEnsemblePlugin {
             let lfo_l = (TAU * (self.phase + off)).sin();
             let lfo_r = (TAU * (self.phase + off + 0.25)).sin();
             sum_l += Self::read_frac(&self.buf_l, self.pos, base_s + lfo_l * depth_s);
-            sum_r += Self::read_frac(&self.buf_r, self.pos, base_s + lfo_r * depth_s);
+            sum_r += Self::read_frac(
+                &self.buf_r,
+                self.pos,
+                base_s + 0.25 * depth_s + lfo_r * depth_s,
+            );
         }
         sum_l *= inv_v;
         sum_r *= inv_v;
