@@ -109,6 +109,19 @@ impl Analyzer {
         let fs = self.sample_rate;
         let duration_sec = mono.len() as f32 / fs as f32;
 
+        // Hostile/NaN input must not leak NaN into loudness/FFT statistics.
+        // Sanitizing copies only in that rare case; normal audio stays borrow.
+        let clean;
+        let mono: &[f32] = if mono.iter().all(|s| s.is_finite()) {
+            mono
+        } else {
+            clean = mono
+                .iter()
+                .map(|&s| crate::finite_or_zero(s))
+                .collect::<Vec<f32>>();
+            &clean
+        };
+
         let rms = rms_db(mono);
         let peak = peak_db(mono);
         let noise_floor = noise_floor_db(mono, fs);
@@ -174,7 +187,8 @@ impl Analyzer {
             frames = 1;
         }
 
-        // Bin 0 (DC) is skipped and Nyquist is not accumulated: N/2 - 1 bins carry power.
+        // Bin 0 (DC) is skipped; the Nyquist bin is iterated but falls outside
+        // every band, so N/2 - 1 bins carry band power.
         let total_bins = (FFT_SIZE / 2 - 1) as f64;
         let total: f64 = band_power.iter().sum();
         if frames == 0 || total <= 1.0e-20 {
@@ -340,5 +354,30 @@ mod tests {
             "noise floor = {}",
             r.noise_floor_db
         );
+    }
+
+    #[test]
+    fn non_finite_input_is_sanitized() {
+        let mut a = Analyzer::new(FS);
+        let mut buf = sine(crate::db_to_lin(-12.0), 1_000.0, 0.5);
+        buf[100] = f32::NAN;
+        buf[101] = f32::INFINITY;
+        buf[102] = f32::NEG_INFINITY;
+        let r = a.analyze(&buf);
+        let fields = [
+            r.integrated_lufs,
+            r.true_peak_db,
+            r.rms_db,
+            r.crest_factor_db,
+            r.noise_floor_db,
+            r.band_sub_db,
+            r.band_mud_db,
+            r.band_boxy_db,
+            r.band_presence_db,
+            r.band_sibilance_db,
+            r.band_air_db,
+        ];
+        assert!(fields.iter().all(|v| v.is_finite()), "{fields:?}");
+        assert!(r.rms_db.is_finite() && r.rms_db > -30.0);
     }
 }

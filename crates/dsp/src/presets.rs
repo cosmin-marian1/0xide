@@ -1,8 +1,11 @@
 //! Ready-made parameter sets.
 //!
-//! The contract's `VocalChainParams::default()` is the *neutral* preset (nothing
-//! colours the signal). [`vocal()`] is the "stock mix" preset the plan promises
-//! by default: usable on a close-mic vocal without touching anything.
+//! The contract's `VocalChainParams::default()` is the starting preset:
+//! gate threshold -60 dB, 2:1 compression at -18 dB threshold and flat EQ.
+//! [`neutral()`] is the truly level-neutral chain (1:1 compression, gate
+//! disabled by threshold, flat EQ, no saturation, limiter only protecting the
+//! ceiling). [`vocal()`] is the "stock mix" preset the plan promises by
+//! default: usable on a close-mic vocal without touching anything.
 
 use shared::{EqBand, VocalChainParams};
 
@@ -143,5 +146,19 @@ mod tests {
         for p in [neutral(), vocal()] {
             assert_eq!(p.clamped(), p);
         }
+    }
+
+    #[test]
+    fn default_is_not_the_neutral_preset() {
+        // The shared contract default carries gate/comp settings; only
+        // `neutral()` is truly level-neutral (documented in the module header).
+        let default = VocalChainParams::default();
+        let neutral = neutral();
+        assert_ne!(default, neutral);
+        assert_ne!(default.gate_thresh_db, neutral.gate_thresh_db);
+        assert_ne!(default.comp_ratio, neutral.comp_ratio);
+        assert_eq!(neutral.gate_thresh_db, -80.0);
+        assert_eq!(neutral.comp_ratio, 1.0);
+        assert_eq!(neutral.comp_thresh_db, 0.0);
     }
 }

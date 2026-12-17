@@ -31,6 +31,12 @@ impl Default for Compressor {
 
 impl Compressor {
     pub fn set_sample_rate(&mut self, fs: f32) {
+        // Standalone callers may pass NaN/zero/negative; fall back to 48 kHz.
+        let fs = if fs.is_finite() && fs > 0.0 {
+            fs
+        } else {
+            48_000.0
+        };
         self.set_times(fs, 10.0, 120.0);
     }
 
@@ -144,5 +150,20 @@ mod tests {
             (out - expected).abs() < 0.5,
             "out = {out}, expected = {expected}"
         );
+    }
+
+    #[test]
+    fn invalid_sample_rate_keeps_compressor_finite() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -44_100.0] {
+            let mut c = Compressor::default();
+            c.set_sample_rate(bad);
+            c.set_ratio(4.0);
+            c.set_times(bad, 5.0, 80.0);
+            for _ in 0..1_000 {
+                let y = c.process(0.9);
+                assert!(y.is_finite(), "fs = {bad}, y = {y}");
+                assert!(c.gain_reduction_db().is_finite());
+            }
+        }
     }
 }

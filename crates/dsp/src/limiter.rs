@@ -31,8 +31,14 @@ impl Default for Limiter {
 
 impl Limiter {
     pub fn set_sample_rate(&mut self, fs: f32) {
+        // Standalone callers may pass NaN/zero/negative; fall back to 48 kHz.
+        let fs = if fs.is_finite() && fs > 0.0 {
+            fs
+        } else {
+            48_000.0
+        };
         let samples = fs * RELEASE_MS / 1_000.0;
-        self.release = if samples > 0.0 {
+        self.release = if samples.is_finite() && samples > 0.0 {
             (-1.0 / samples).exp()
         } else {
             0.0
@@ -141,5 +147,20 @@ mod tests {
         }
         let (y, _) = l.process_frame(0.5, 0.5);
         assert!((y - 0.5).abs() < 1.0e-3, "gain did not recover, y = {y}");
+    }
+
+    #[test]
+    fn invalid_sample_rate_falls_back_safely() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -48_000.0] {
+            let mut l = Limiter::default();
+            l.set_sample_rate(bad);
+            for i in 0..4_800 {
+                let x = 4.0 * (2.0 * PI * 440.0 * i as f32 / FS).sin();
+                let (y, _) = l.process_frame(x, -x);
+                assert!(y.is_finite(), "fs = {bad}, y = {y}");
+                assert!(y.abs() <= l.ceiling() + 1.0e-6, "fs = {bad}, y = {y}");
+            }
+            assert!(l.release.is_finite() && l.release >= 0.0 && l.release <= 1.0);
+        }
     }
 }
