@@ -40,15 +40,18 @@ function snapSeconds(sec: number, bpm: number, mode: SnapMode): number {
 
 const WaveformSvg = memo(function WaveformSvg({
   peaks,
+  leftPx,
   width,
   color,
 }: {
   peaks: readonly number[];
+  leftPx: number;
   width: number;
   color: string;
 }) {
-  if (peaks.length === 0) return null;
-  const count = Math.max(2, Math.ceil(width / 2));
+  if (peaks.length === 0 || width <= 0) return null;
+  const clampedW = Math.min(4096, Math.max(1, width));
+  const count = Math.max(2, Math.min(512, Math.ceil(clampedW / 2)));
   const stride = Math.max(1, Math.ceil(peaks.length / count));
   const amplitudes: number[] = [];
   for (let start = 0; start < peaks.length; start += stride) {
@@ -67,7 +70,8 @@ const WaveformSvg = memo(function WaveformSvg({
     <svg
       viewBox={`0 0 ${last} 40`}
       preserveAspectRatio="none"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[78%] w-full"
+      className="pointer-events-none absolute bottom-0 h-[78%]"
+      style={{ left: leftPx, width: clampedW }}
       aria-hidden="true"
     >
       <line x1="0" x2={last} y1="20" y2="20" stroke={color} opacity="0.35" vectorEffect="non-scaling-stroke" />
@@ -98,6 +102,8 @@ export function Playlist({
   const [pxPerSec, setPxPerSec] = useState(56);
   const [snap, setSnap] = useState<SnapMode>("beat");
   const [dragClip, setDragClip] = useState<{ clipId: ClipId; offsetSec: number } | null>(null);
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(1200);
   const viewportRef = useRef<HTMLDivElement>(null);
 
   const minDuration = Math.max(32, playheadSec + 2);
@@ -106,19 +112,40 @@ export function Playlist({
   ));
   const timelineWidth = totalSecs * pxPerSec;
   const beatSec = 60 / Math.max(40, bpm);
+  const barPx = beatSec * 4 * pxPerSec;
   const barCount = Math.ceil(totalSecs / (beatSec * 4));
   const hasAnyClips = tracks.some((t) => t.clips.length > 0);
+
+  // Viewport-bounded window (prevents >32767px Cairo surfaces on Wayland/WebKitGTK)
+  const visibleLeft = Math.max(0, scrollLeft - 120);
+  const visibleRight = Math.min(timelineWidth, scrollLeft + viewportWidth + 120);
+  const visibleWidth = Math.max(1, visibleRight - visibleLeft);
+  const firstBar = Math.max(0, Math.floor(visibleLeft / barPx));
+  const lastBar = Math.min(barCount - 1, Math.ceil(visibleRight / barPx));
 
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
+    const syncMetrics = () => {
+      setViewportWidth(viewport.clientWidth || 1200);
+      setScrollLeft(viewport.scrollLeft);
+    };
+    syncMetrics();
+    const ro = new ResizeObserver(syncMetrics);
+    ro.observe(viewport);
+    const onScroll = () => setScrollLeft(viewport.scrollLeft);
+    viewport.addEventListener("scroll", onScroll, { passive: true });
     const zoomWithWheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       event.preventDefault();
       setPxPerSec((zoom) => Math.max(24, Math.min(180, zoom + (event.deltaY < 0 ? 10 : -10))));
     };
     viewport.addEventListener("wheel", zoomWithWheel, { passive: false });
-    return () => viewport.removeEventListener("wheel", zoomWithWheel);
+    return () => {
+      ro.disconnect();
+      viewport.removeEventListener("scroll", onScroll);
+      viewport.removeEventListener("wheel", zoomWithWheel);
+    };
   }, []);
 
   return (
@@ -244,15 +271,18 @@ export function Playlist({
               onSeek(snapSeconds(rawSec, bpm, snap));
             }}
           >
-            {Array.from({ length: barCount }, (_, i) => (
-              <div
-                key={i}
-                className="font-mono-num absolute top-0 h-full border-l border-[var(--edge)] pl-1 text-[10px] leading-6 text-[var(--fg-2)]"
-                style={{ left: i * beatSec * 4 * pxPerSec }}
-              >
-                {i + 1}
-              </div>
-            ))}
+            {Array.from({ length: Math.max(0, lastBar - firstBar + 1) }, (_, idx) => {
+              const i = firstBar + idx;
+              return (
+                <div
+                  key={i}
+                  className="font-mono-num absolute top-0 h-full border-l border-[var(--edge)] pl-1 text-[10px] leading-6 text-[var(--fg-2)]"
+                  style={{ left: i * barPx }}
+                >
+                  {i + 1}
+                </div>
+              );
+            })}
           </div>
 
           {/* Track lanes */}
@@ -280,15 +310,41 @@ export function Playlist({
                 }
               }}
               className="relative h-16 border-b border-[var(--edge)]"
-              style={{
-                backgroundImage: `repeating-linear-gradient(to right, var(--edge) 0, var(--edge) 1px, transparent 1px, transparent ${beatSec * 4 * pxPerSec}px)`,
-              }}
             >
+              {/* Viewport-bounded bar grid (never exceeds viewport width) */}
+              <div
+                className="pointer-events-none absolute top-0 bottom-0"
+                style={{
+                  left: visibleLeft,
+                  width: visibleWidth,
+                  backgroundImage: `repeating-linear-gradient(to right, var(--edge) 0, var(--edge) 1px, transparent 1px, transparent ${barPx}px)`,
+                  backgroundPosition: `${-(visibleLeft % barPx)}px 0`,
+                }}
+              />
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];
                 const canTrim = track.clips.length === 1;
                 const endSec = clip.start_sec + clip.dur_sec;
+                const clipLeft = clip.start_sec * pxPerSec;
                 const clipWidth = Math.max(44, clip.dur_sec * pxPerSec);
+                const visClipStart = Math.max(clipLeft, visibleLeft);
+                const visClipEnd = Math.min(clipLeft + clipWidth, visibleRight);
+                const visClipW = Math.max(0, visClipEnd - visClipStart);
+                const sliceStart =
+                  peaks.length > 0 && visClipW > 0
+                    ? Math.floor(((visClipStart - clipLeft) / clipWidth) * peaks.length)
+                    : 0;
+                const sliceEnd =
+                  peaks.length > 0 && visClipW > 0
+                    ? Math.min(
+                        peaks.length,
+                        Math.ceil(((visClipEnd - clipLeft) / clipWidth) * peaks.length),
+                      )
+                    : 0;
+                const visiblePeaks =
+                  visClipW > 0 && sliceEnd > sliceStart
+                    ? peaks.slice(sliceStart, sliceEnd)
+                    : [];
                 return (
                   <div
                     key={clip.id}
@@ -302,11 +358,18 @@ export function Playlist({
                     onDragEnd={() => setDragClip(null)}
                     className="group absolute top-1.5 h-13 cursor-grab overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] text-xs active:cursor-grabbing"
                     style={{
-                      left: clip.start_sec * pxPerSec,
+                      left: clipLeft,
                       width: clipWidth,
                     }}
                   >
-                    <WaveformSvg peaks={peaks} width={clipWidth} color="var(--acc)" />
+                    {visClipW > 0 && (
+                      <WaveformSvg
+                        peaks={visiblePeaks}
+                        leftPx={visClipStart - clipLeft}
+                        width={visClipW}
+                        color="var(--acc)"
+                      />
+                    )}
                     <span className="pointer-events-none absolute inset-x-1.5 top-1 z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
@@ -373,7 +436,12 @@ export function Playlist({
                   >
                     <WaveformSvg
                       peaks={liveWaveform.peaks.slice(0, liveWaveform.len)}
-                      width={(liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate)) * pxPerSec}
+                      leftPx={0}
+                      width={Math.min(
+                        visibleWidth,
+                        (liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate)) *
+                          pxPerSec,
+                      )}
                       color="var(--negative)"
                     />
                   </div>
