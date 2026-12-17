@@ -444,9 +444,6 @@ impl Engine {
         }
         let slot = self.slot(id)?;
         let track = self.project.tracks[slot].as_ref().unwrap();
-        if track.kind != TrackKind::Vocal {
-            return Err("Select a Vocal track to record".into());
-        }
         let settings = track.settings;
         self.start()?;
         let active = self.active_mut()?;

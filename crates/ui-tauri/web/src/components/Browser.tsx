@@ -138,8 +138,8 @@ export function Browser({
             <button
               className="rounded p-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
               onClick={onClose}
-              title="Ascunde Browserul (Ctrl+B)"
-              aria-label="Ascunde Browserul"
+              title="Hide Browser (Ctrl+B)"
+              aria-label="Hide Browser"
             >
               <PanelLeftClose size={13} />
             </button>
@@ -152,7 +152,7 @@ export function Browser({
         data-active="true"
         onClick={onImport}
         disabled={selectedTrackId === undefined}
-        title="Importă WAV sau MP3 pe pista selectată"
+        title="Import WAV or MP3 to the selected track"
       >
         <Upload size={13} />
         Import Audio...
@@ -161,10 +161,10 @@ export function Browser({
       <button
         className="flex min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--fg-2)] hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
         onClick={() => void handleChooseFolder()}
-        title={directory || "Alege folder audio"}
+        title={directory || "Choose audio folder"}
       >
         <FolderOpen size={13} className="shrink-0" />
-        <span className="truncate">{directory ? directory.split(/[\\/]/).filter(Boolean).at(-1) || directory : "Alege folder..."}</span>
+        <span className="truncate">{directory ? directory.split(/[\\/]/).filter(Boolean).at(-1) || directory : "Choose folder..."}</span>
       </button>
 
       <div className="daw-input flex items-center gap-1.5 py-1">
@@ -187,7 +187,7 @@ export function Browser({
 
       <ul className="m-0 flex flex-1 list-none flex-col gap-1 overflow-y-auto p-0 pr-0.5 text-xs">
         {loading && (
-          <li className="py-4 text-center text-[var(--fg-2)]">Se încarcă...</li>
+          <li className="py-4 text-center text-[var(--fg-2)]">Loading...</li>
         )}
         {!loading &&
           filtered.map((item) => {
@@ -209,7 +209,7 @@ export function Browser({
                       ? onLoadBeat(item.path)
                       : selectedTrackId !== undefined && onLoadClip(selectedTrackId, item.path)
                   }
-                  title="Dublu-click sau trage în Playlist"
+                  title="Double-click or drag to Playlist"
                 >
                   <FileAudio size={13} className="shrink-0 text-[var(--acc)]" />
                   <span className="truncate text-[var(--fg)]">{item.name}</span>
@@ -227,7 +227,7 @@ export function Browser({
           })}
         {!loading && directory && filtered.length === 0 && (
           <li className="px-2 py-4 text-[11px] text-[var(--fg-2)]">
-            {query ? "Niciun rezultat" : "Niciun fișier WAV sau MP3 în folder"}
+            {query ? "No results" : "No WAV or MP3 files in folder"}
           </li>
         )}
       </ul>

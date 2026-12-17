@@ -34,7 +34,7 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
         className="glass-panel flex w-full max-w-md flex-col gap-2 rounded-md p-3 text-xs"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="Paletă de comenzi"
+        aria-label="Command palette"
       >
         <div className="relative">
           <Search

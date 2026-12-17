@@ -95,6 +95,7 @@ export function App() {
   const [project, setProject] = useState<ProjectSnapshot>(initialProject);
   const [clipPeaksByKey, setClipPeaksByKey] = useState<Record<string, number[]>>({});
   const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
+  const [armedTrackId, setArmedTrackId] = useState<TrackId | null>(1);
   const [rangeSelection, setRangeSelection] = useState<PlaylistSelection | null>(null);
   const [, setBottomTab] = useState<"rack" | "mixer">("rack");
   const [theme, setTheme] = useState<AppTheme>(() => {
@@ -217,7 +218,7 @@ export function App() {
         { name: "Audio", extensions: ["wav", "mp3"] },
       ]);
       if (path && await dispatch({ LoadClip: [selectedTrack.id, path] })) {
-        setStatusMsg(`Audio importat pe ${selectedTrack.name}`);
+        setStatusMsg(`Audio imported to ${selectedTrack.name}`);
       }
     } catch (e) {
       setStatusMsg(e instanceof Error ? e.message : String(e));
@@ -257,7 +258,7 @@ export function App() {
       void dispatch({ DeleteClipRange: [trackId, startSec, endSec] }).then((ok) => {
         if (ok) {
           setStatusMsg(
-            `Tăiat interval ${startSec.toFixed(2)}s–${endSec.toFixed(2)}s pe pista #${trackId}`,
+            `Cut range ${startSec.toFixed(2)}s–${endSec.toFixed(2)}s on track #${trackId}`,
           );
         }
       });
@@ -266,8 +267,18 @@ export function App() {
   );
 
   const handleRecordToggle = useCallback(() => {
-    void dispatch(telemetrySnapshot().meters.is_recording ? "StopRecord" : "StartRecord", false);
-  }, [dispatch]);
+    if (telemetrySnapshot().meters.is_recording) {
+      void dispatch("StopRecord", false);
+      return;
+    }
+    const armed = project.tracks.find((t) => t.id === armedTrackId);
+    const target = armed?.id ?? selectedTrack?.id ?? project.tracks[0]?.id;
+    if (target !== undefined) {
+      void dispatch({ StartTrackRecord: target }, false);
+    } else {
+      void dispatch("StartRecord", false);
+    }
+  }, [dispatch, armedTrackId, project.tracks, selectedTrack]);
 
   const handleAddTrack = useCallback(() => {
     const nextId =
@@ -574,7 +585,10 @@ export function App() {
         onPlay={handlePlayToggle}
         onStop={() => void dispatch("Stop", false)}
         onRecord={handleRecordToggle}
-        onRecordTrack={(id) => void dispatch({ StartTrackRecord: id }, false)}
+        onRecordTrack={(id) => {
+          setArmedTrackId(id);
+          void dispatch({ StartTrackRecord: id }, false);
+        }}
         onToggleMonitor={() => {
           const next = !inputMonitoring;
           setInputMonitoring(next);
@@ -595,12 +609,12 @@ export function App() {
             onImport={() => void handleImportAudio()}
             onLoadClip={(trackId, path) => {
               void dispatch({ LoadClip: [trackId, path] }).then((loaded) => {
-                if (loaded) setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
+                if (loaded) setStatusMsg(`Loaded ${path} on track #${trackId}`);
               });
             }}
             onLoadBeat={(path) => {
               void dispatch({ LoadBeat: path }).then((loaded) => {
-                if (loaded) setStatusMsg(`Beat încărcat: ${path}`);
+                if (loaded) setStatusMsg(`Beat loaded: ${path}`);
               });
             }}
           />
@@ -628,15 +642,8 @@ export function App() {
               }));
               void dispatch({ SetTrackEnabled: [id, enabled] });
             }}
-            onSetTrackKind={(id, kind) => {
-              setProject((prev) => ({
-                ...prev,
-                tracks: prev.tracks.map((t) =>
-                  t.id === id ? { ...t, kind } : t,
-                ),
-              }));
-              void dispatch({ SetTrackKind: [id, kind] });
-            }}
+            armedTrackId={armedTrackId}
+            onArmTrack={setArmedTrackId}
             onSeek={(sec) => void dispatch({ Seek: sec }, false)}
             onLoadClip={(trackId, path) =>
               void dispatch({ LoadClip: [trackId, path] })

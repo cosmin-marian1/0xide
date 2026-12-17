@@ -127,7 +127,7 @@ export function PluginEditor({
             onChange={(v) => setParam("hpf_hz", Math.round(v))}
           />
           <p className="text-[10px] text-[var(--fg-muted)]">
-            High-pass 12 dB/oct, Q 0.707 — taie sub-ul și rumble-ul.
+            High-pass 12 dB/oct, Q 0.707 — cuts subs and rumble.
           </p>
         </div>
       );
@@ -321,7 +321,7 @@ export function PluginEditor({
             onChange={(v) => setParam("limiter_ceiling_db", v)}
           />
           <p className="text-[10px] text-[var(--fg-muted)]">
-            True-peak limiter stereo-linked la ieșirea lanțului.
+            True-peak limiter stereo-linked at the chain output.
           </p>
         </div>
       );

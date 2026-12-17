@@ -116,7 +116,7 @@ export function AiPanel({
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         className="daw-input resize-none"
-        placeholder="Descrie sunetul dorit..."
+        placeholder="Describe the desired sound..."
         aria-label="Prompt AI"
       />
 
@@ -127,7 +127,7 @@ export function AiPanel({
         onClick={handleAnalyze}
       >
         <Sparkles size={13} />
-        {isThinking ? "Analizez..." : "Analyze & Mix"}
+        {isThinking ? "Analyzing..." : "Analyze & Mix"}
       </button>
 
       {error && (
@@ -138,7 +138,7 @@ export function AiPanel({
 
       {proposal && (
         <div className="glass-deep flex flex-1 flex-col gap-2 overflow-y-auto rounded p-2">
-          <p className="m-0 font-medium text-[var(--fg)]">Propunere pentru {proposal.targetName}</p>
+          <p className="m-0 font-medium text-[var(--fg)]">Suggestion for {proposal.targetName}</p>
           <p className="m-0 text-[11px] leading-relaxed text-[var(--fg-2)]">
             {proposal.response.explanation}
           </p>
@@ -165,7 +165,7 @@ export function AiPanel({
                   proposal.targetTrackId,
                   clampVocalParams(proposal.response.suggested_params),
                 );
-                onNotify(`Parametri AI aplicați pe pista #${proposal.targetTrackId}`);
+                onNotify(`AI parameters applied to track #${proposal.targetTrackId}`);
                 setProposal(null);
               }}
             >

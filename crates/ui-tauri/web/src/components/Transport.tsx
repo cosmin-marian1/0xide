@@ -73,7 +73,7 @@ export function Transport({
       aria-label="Transport"
     >
       <div className="flex items-center gap-1.5">
-        <button className="daw-btn" onClick={onSeekZero} title="Înapoi la 00:00">
+        <button className="daw-btn" onClick={onSeekZero} title="Back to 00:00">
           <RotateCcw size={13} />
         </button>
         <button
@@ -93,7 +93,7 @@ export function Transport({
           data-danger="true"
           data-active={meters.is_recording}
           onClick={onRecord}
-          title="Înregistrare globală (R)"
+          title="Global record (R)"
         >
           <Circle size={12} fill={meters.is_recording ? "currentColor" : "none"} />
           Rec
@@ -102,7 +102,7 @@ export function Transport({
           className="daw-btn"
           data-danger="true"
           onClick={() => onRecordTrack(selectedTrackId)}
-          title={`Înregistrare pe pista #${selectedTrackId}`}
+          title={`Record on track #${selectedTrackId}`}
         >
           ●T{selectedTrackId}
         </button>
@@ -154,7 +154,7 @@ export function Transport({
 
         <div
           className="glass-deep font-mono-num flex items-center gap-3 rounded px-2.5 py-1 text-[11px]"
-          title="Vârf maxim pe piste (dBFS) și reducerea compresorului (GR)"
+          title="Max track peak (dBFS) and compressor gain reduction (GR)"
         >
           <span>
             PK{" "}
@@ -176,7 +176,7 @@ export function Transport({
         </div>
       </div>
 
-      <div className="flex w-40 flex-col gap-1" title="Maxim stereo pe piste">
+      <div className="flex w-40 flex-col gap-1" title="Stereo max across tracks">
         {[
           { label: "L", level: peakL },
           { label: "R", level: peakR },

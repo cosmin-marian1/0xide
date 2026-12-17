@@ -52,13 +52,13 @@ export function MenuBar({
           0xide
           {dirty && (
             <span
-              title="Proiect modificat"
+              title="Project modified"
               className="inline-block h-2 w-2 rounded-full bg-[var(--warn)]"
-              aria-label="Proiect modificat"
+              aria-label="Project modified"
             />
           )}
         </span>
-        <nav className="flex items-center gap-0.5" aria-label="Meniu principal">
+        <nav className="flex items-center gap-0.5" aria-label="Main menu">
           <div className="relative">
             <button
               className="rounded px-2 py-1 text-[var(--fg-2)] transition-colors hover:bg-[var(--glass-hover)] hover:text-[var(--fg)]"
@@ -126,7 +126,7 @@ export function MenuBar({
           aria-expanded={browserOpen}
           aria-controls="browser-sidebar"
           onClick={onToggleBrowser}
-          title="Arată / ascunde Browser (Ctrl+B)"
+          title="Show / hide Browser (Ctrl+B)"
         >
           <PanelLeft size={13} />
           Browser
@@ -144,7 +144,7 @@ export function MenuBar({
         <button
           className="daw-btn"
           onClick={onOpenPalette}
-          title="Paletă de comenzi (Ctrl+K)"
+          title="Command palette (Ctrl+K)"
         >
           <Command size={13} />
           <span className="font-mono-num text-[11px] text-[var(--fg-2)]">⌘K</span>
@@ -154,8 +154,8 @@ export function MenuBar({
             className="daw-btn"
             data-active={themeMenuOpen}
             onClick={() => setThemeMenuOpen((v) => !v)}
-            title="Alege tema de fundal"
-            aria-label="Alege tema"
+            title="Choose background theme"
+            aria-label="Choose theme"
           >
             <Palette size={13} />
             <span>Theme</span>

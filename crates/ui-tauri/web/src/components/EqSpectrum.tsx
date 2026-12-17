@@ -92,7 +92,7 @@ export function EqSpectrum({
         viewBox="-36 -12 588 160"
         preserveAspectRatio="none"
         className="block h-full w-full select-none touch-none"
-        aria-label="Analizor de spectru și egalizator"
+        aria-label="Spectrum analyzer and equalizer"
         onPointerMove={(event) => {
           const pending = drag.current;
           const svg = svgRef.current;
@@ -162,7 +162,7 @@ export function EqSpectrum({
               data-eq-band={index}
               tabIndex={0}
               role="slider"
-              aria-label={`Bandă EQ ${index + 1}`}
+              aria-label={`EQ band ${index + 1}`}
               aria-valuemin={-18}
               aria-valuemax={18}
               aria-valuenow={band.gain_db}

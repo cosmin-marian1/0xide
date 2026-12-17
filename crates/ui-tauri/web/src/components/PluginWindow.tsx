@@ -90,13 +90,13 @@ export function PluginWindow() {
           setParams(mock.params);
           setError(null);
         } else {
-          setError("Nu am putut citi proiectul.");
+          setError("Could not read project.");
         }
         return;
       }
       const found = snap.tracks.find((t) => t.id === trackId);
       if (!found) {
-        setError(`Pista #${trackId} nu mai există.`);
+        setError(`Track #${trackId} no longer exists.`);
         return;
       }
       setTrack(found);
@@ -164,7 +164,7 @@ export function PluginWindow() {
   if (loading) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-transparent text-xs text-[var(--fg-2)]">
-        Se încarcă {meta.name}…
+        Loading {meta.name}…
       </div>
     );
   }
@@ -172,9 +172,9 @@ export function PluginWindow() {
   if (!track) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-transparent p-4 text-xs text-[var(--fg-2)]">
-        <span>{error ?? "Pista nu a fost găsită."}</span>
+        <span>{error ?? "Track not found."}</span>
         <button className="daw-btn px-2 py-1" onClick={closeWindow}>
-          Închide
+          Close
         </button>
       </div>
     );
@@ -193,21 +193,21 @@ export function PluginWindow() {
             className="daw-btn px-2 py-0.5 text-[11px]"
             data-active={enabled}
             onClick={toggleEnabled}
-            title={enabled ? "Bypass plugin" : "Activează plugin"}
+            title={enabled ? "Bypass plugin" : "Enable plugin"}
           >
             {enabled ? "Enabled" : "Bypassed"}
           </button>
           <button
             className="daw-btn px-2 py-0.5 text-[11px]"
             onClick={resetPlugin}
-            title="Resetează pluginul la valorile implicite"
+            title="Reset plugin to defaults"
           >
             <RotateCcw size={12} /> Reset
           </button>
           <button
             className="daw-btn px-1.5 py-0.5"
             onClick={closeWindow}
-            aria-label="Închide fereastra pluginului"
+            aria-label="Close plugin window"
           >
             <X size={14} />
           </button>

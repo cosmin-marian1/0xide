@@ -92,7 +92,7 @@ export function Rack({
   if (!track) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-[var(--fg-2)]">
-        Selectează o pistă pentru a edita lanțul FX.
+        Select a track to edit its FX chain.
       </div>
     );
   }
@@ -301,7 +301,7 @@ export function Rack({
           value={track.id}
           onChange={(e) => onSelectTrack(Number(e.target.value))}
           className="daw-input py-0.5 text-[11px]"
-          aria-label="Selectează pista"
+          aria-label="Select track"
         >
           {tracks.map((t) => (
             <option key={t.id} value={t.id}>
@@ -311,7 +311,7 @@ export function Rack({
         </select>
         <button
           className="daw-btn px-2 py-0.5 text-[11px]"
-          aria-label="Adaugă plugin"
+          aria-label="Add plugin"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             setMenu(null);
@@ -335,7 +335,7 @@ export function Rack({
             data-danger="true"
             data-active={p.bypass}
             onClick={() => setParam("bypass", !p.bypass)}
-            title="Bypass întreg lanțul FX (B)"
+            title="Bypass entire FX chain (B)"
           >
             {p.bypass ? "Bypassed" : "A/B Bypass: OFF"}
           </button>
@@ -399,8 +399,8 @@ export function Rack({
                   {isMiddle ? (
                     <span
                       className="cursor-grab text-[var(--fg-muted)] active:cursor-grabbing"
-                      title="Trage pentru a reordona"
-                      aria-label={`Trage ${meta.name}`}
+                      title="Drag to reorder"
+                      aria-label={`Drag ${meta.name}`}
                     >
                       <GripVertical size={13} />
                     </span>
@@ -417,7 +417,7 @@ export function Rack({
                       e.stopPropagation();
                       toggleDev(devId);
                     }}
-                    title={enabled ? `Oprește ${meta.name}` : `Pornește ${meta.name}`}
+                    title={enabled ? `Disable ${meta.name}` : `Enable ${meta.name}`}
                     aria-label={`Toggle ${meta.name}`}
                   >
                     <Power size={10} />
@@ -441,8 +441,8 @@ export function Rack({
                           e.stopPropagation();
                           moveMiddle(orderPos, -1);
                         }}
-                        title="Mută mai sus în lanț"
-                        aria-label={`Mută ${meta.name} mai sus`}
+                        title="Move up in chain"
+                        aria-label={`Move ${meta.name} up`}
                       >
                         <ArrowUp size={10} />
                       </button>
@@ -453,8 +453,8 @@ export function Rack({
                           e.stopPropagation();
                           moveMiddle(orderPos, 1);
                         }}
-                        title="Mută mai jos în lanț"
-                        aria-label={`Mută ${meta.name} mai jos`}
+                        title="Move down in chain"
+                        aria-label={`Move ${meta.name} down`}
                       >
                         <ArrowDown size={10} />
                       </button>
@@ -476,8 +476,8 @@ export function Rack({
                             },
                       );
                     }}
-                    title="Opțiuni plugin"
-                    aria-label={`Opțiuni ${meta.name}`}
+                    title="Plugin options"
+                    aria-label={`Options for ${meta.name}`}
                   >
                     <ChevronDown size={12} />
                   </button>
@@ -487,7 +487,7 @@ export function Rack({
           })}
           {visibleIds.length === 0 && (
             <p className="text-[10px] text-[var(--fg-muted)]">
-              Lanțul e gol — adaugă un plugin din „+ Add Plugin”.
+              Chain is empty — add a plugin from “+ Add Plugin”.
             </p>
           )}
         </div>
@@ -520,7 +520,7 @@ export function Rack({
               data-active="true"
               onClick={() => openPlugin(selectedDevice)}
             >
-              Deschide fereastra
+              Open plugin
             </button>
           </div>
           <ul className="m-0 flex list-none flex-col gap-1 p-0 font-mono-num text-[11px] text-[var(--fg-2)]">
@@ -531,10 +531,9 @@ export function Rack({
             ))}
           </ul>
           <p className="mt-auto text-[10px] leading-relaxed text-[var(--fg-muted)]">
-            Click pe un plugin din lanț → se deschide fereastra lui proprie (poți lucra în
-            continuare în aplicația principală). Trage de mânerul ⋮⋮ pentru drag &amp; drop sau
-            folosește săgețile ↑/↓. Chevronul ▾ de pe fiecare plugin are Reset, Delete și
-            Replace.
+            Click a plugin in the chain to open its floating window (you can keep working in
+            the main app). Drag the ⋮⋮ handle for drag &amp; drop or use the ↑/↓ arrows.
+            The ▾ chevron on each plugin has Reset, Delete and Replace.
           </p>
         </div>
         )}
@@ -553,7 +552,7 @@ export function Rack({
               className="glass-panel fixed z-50 w-56 rounded border border-[var(--edge)] p-1 text-[11px] shadow-xl"
               style={{ left: menu.x, top: menu.y }}
               role="menu"
-              aria-label={`Opțiuni ${DEVICE_META[menu.devId].name}`}
+              aria-label={`Options for ${DEVICE_META[menu.devId].name}`}
             >
               <div className="px-2 py-1 font-semibold text-[var(--fg)]">
                 {DEVICE_META[menu.devId].name}
@@ -562,7 +561,7 @@ export function Rack({
                 className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)]"
                 onClick={() => openPlugin(menu.devId)}
               >
-                Deschide fereastra
+                Open plugin
               </button>
               <button
                 className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)]"
@@ -578,11 +577,11 @@ export function Rack({
                   removeDevice(id);
                 }}
               >
-                <Trash2 size={12} /> Delete (scoate din lanț)
+                <Trash2 size={12} /> Delete (remove from chain)
               </button>
               <div className="my-1 border-t border-[var(--edge)]" />
               <div className="px-2 py-0.5 text-[10px] text-[var(--fg-muted)]">
-                Înlocuiește cu…
+                Replace with…
               </div>
               <div className="grid grid-cols-2 gap-0.5">
                 {DEVICE_META.filter((d) => d.id !== menu.devId).map((d) => (
@@ -616,9 +615,9 @@ export function Rack({
                 top: Math.max(8, Math.min(window.innerHeight - 280, addMenu.y)),
               }}
               role="menu"
-              aria-label="Adaugă plugin"
+              aria-label="Add plugin"
             >
-              <div className="px-2 py-1 font-semibold text-[var(--fg)]">Adaugă plugin</div>
+              <div className="px-2 py-1 font-semibold text-[var(--fg)]">Add plugin</div>
               {DEVICE_META.map((d) => {
                 const isVisible = visibleIds.includes(d.id);
                 const enabled = track.device_enabled[d.id] ?? true;
@@ -698,7 +697,7 @@ export function Rack({
                       </button>
                       <button
                         className="daw-btn px-2 py-0.5 text-[11px]"
-                        title="Resetează pluginul la valorile implicite"
+                        title="Reset plugin to defaults"
                         onClick={(e) => {
                           e.stopPropagation();
                           onUpdateParams(
@@ -712,7 +711,7 @@ export function Rack({
                       <button
                         className="daw-btn px-1.5 py-0.5"
                         onClick={() => closeFloatingWindow(win.trackId, win.deviceId)}
-                        aria-label={`Închide ${meta.name}`}
+                        aria-label={`Close ${meta.name}`}
                       >
                         <X size={14} />
                       </button>

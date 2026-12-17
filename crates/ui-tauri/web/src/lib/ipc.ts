@@ -455,7 +455,7 @@ export async function runAiMix(
     return {
       suggested_params: suggested,
       explanation:
-        "Preview offline: HPF 85 Hz pentru curățare sub, compresie 3.2:1 cu +2 dB makeup și saturație ușoară.",
+        "Offline preview: HPF 85 Hz to clean the low end, 3.2:1 compression with +2 dB makeup and light saturation.",
     };
   }
   return invoke<AiEngineerResponse>("ai_mix", { req });

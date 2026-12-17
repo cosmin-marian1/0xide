@@ -17,7 +17,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { ClipId, TrackId, TrackKind, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
+import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
 
@@ -43,7 +43,8 @@ interface PlaylistProps {
   onAddTrack: () => void;
   onRemoveTrack: (id: TrackId) => void;
   onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
-  onSetTrackKind: (id: TrackId, kind: TrackKind) => void;
+  armedTrackId: TrackId | null;
+  onArmTrack: (id: TrackId | null) => void;
   onSeek: (sec: number) => void;
   onLoadClip: (trackId: TrackId, path: string) => void;
   onMoveClip: (clipId: ClipId, targetTrackId: TrackId, startSec: number) => void;
@@ -129,7 +130,8 @@ export function Playlist({
   onAddTrack,
   onRemoveTrack,
   onToggleTrackEnabled,
-  onSetTrackKind,
+  armedTrackId,
+  onArmTrack,
   onSeek,
   onLoadClip,
   onMoveClip,
@@ -314,7 +316,7 @@ export function Playlist({
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--edge)] px-2.5 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-[var(--fg)]">Playlist</span>
-          <button className="daw-btn py-0.5" onClick={onAddTrack} title="Adaugă pistă">
+          <button className="daw-btn py-0.5" onClick={onAddTrack} title="Add track">
             <Plus size={12} />
             Track
           </button>
@@ -329,8 +331,8 @@ export function Playlist({
                     onSelectionChange(null);
                   }
                 }}
-                title="Cut: taie intervalul selectat din clipul pistei selectate"
-                aria-label="Cut selecție"
+                title="Cut: remove the selected range from the selected track clip"
+                aria-label="Cut selection"
               >
                 <Scissors size={11} />
                 Cut
@@ -343,7 +345,7 @@ export function Playlist({
                   const clip = clipAtTime(selectedTrack, splitPointSelected);
                   if (clip) onSplitClip(selectedTrack.id, clip.id, splitPointSelected);
                 }}
-                title="Split: împarte clipul la playhead (sau la începutul selecției)"
+                title="Split: split clip at playhead (or selection start)"
                 aria-label="Split clip"
               >
                 <SplitSquareHorizontal size={11} />
@@ -361,8 +363,8 @@ export function Playlist({
                     onClearClip(selectedTrack.id);
                   }
                 }}
-                title="Delete: șterge selecția sau clipul pistei selectate"
-                aria-label="Delete selecție sau clip"
+                title="Delete: removes the selection or the selected track clip"
+                aria-label="Delete selection or clip"
               >
                 <Trash2 size={11} />
                 Delete
@@ -381,16 +383,16 @@ export function Playlist({
               <button
                 className="daw-btn p-0.5"
                 onClick={() => onPlaySelection(selection.startSec)}
-                title="Redă selecția (Space)"
-                aria-label="Redă selecția"
+                title="Play selection (Space)"
+                aria-label="Play selection"
               >
                 <Play size={10} />
               </button>
               <button
                 className="daw-btn p-0.5"
                 onClick={() => onSelectionChange(null)}
-                title="Deselectează (Esc)"
-                aria-label="Deselectează intervalul"
+                title="Clear selection (Esc)"
+                aria-label="Clear selection"
               >
                 <X size={10} />
               </button>
@@ -400,8 +402,8 @@ export function Playlist({
             className="daw-btn items-center px-2 py-0.5 text-[11px]"
             data-active={tool === "select"}
             onClick={() => setTool((t) => (t === "select" ? "move" : "select"))}
-            title="Mod selecție interval: trage pe pistă (sau Shift+drag oricând)"
-            aria-label="Mod selecție interval"
+            title="Range select mode: drag on a track (or Shift+drag anytime)"
+            aria-label="Range select mode"
           >
             <SquareDashedMousePointer size={12} />
             Select
@@ -484,26 +486,25 @@ export function Playlist({
                   </button>
                   <div className="flex items-center gap-1">
                     <button
-                      className="daw-btn px-1 py-0 text-[10px]"
+                      className="daw-btn px-1 py-0 text-[10px] text-[var(--negative)]"
                       data-danger="true"
-                      data-active={track.kind === "Vocal"}
+                      data-active={armedTrackId === track.id}
+                      aria-pressed={armedTrackId === track.id}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSetTrackKind(
-                          track.id,
-                          track.kind === "Vocal" ? "Audio" : "Vocal",
-                        );
+                        onSelectTrack(track.id);
+                        onArmTrack(armedTrackId === track.id ? null : track.id);
                       }}
                       title={
-                        track.kind === "Vocal"
+                        armedTrackId === track.id
                           ? "Mic record armed (click to disarm)"
-                          : "Arm track for mic recording"
+                          : `Arm ${track.name} for mic recording`
                       }
                       aria-label={`Arm mic recording on ${track.name}`}
                     >
                       <Circle
                         size={9}
-                        fill={track.kind === "Vocal" ? "currentColor" : "none"}
+                        fill={armedTrackId === track.id ? "currentColor" : "none"}
                       />
                     </button>
                     {tracks.length > 1 && (
@@ -652,7 +653,7 @@ export function Playlist({
                       {canTrim && (
                         <button
                           className="daw-btn px-1 py-0.5 text-[10px]"
-                          title="Trim început (+0.25s)"
+                          title="Trim start (+0.25s)"
                           onClick={(event) => {
                             event.stopPropagation();
                             const start = Math.min(0.25, clip.dur_sec - 0.1);
@@ -679,7 +680,7 @@ export function Playlist({
                       {canTrim && (
                         <button
                           className="daw-btn px-1 py-0.5 text-[10px]"
-                          title="Trim final (-0.25s)"
+                          title="Trim end (-0.25s)"
                           onClick={(e) => {
                             e.stopPropagation();
                             const nextEnd = Math.max(0.1, clip.dur_sec - 0.25);
