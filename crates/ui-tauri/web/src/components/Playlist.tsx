@@ -40,27 +40,32 @@ function snapSeconds(sec: number, bpm: number, mode: SnapMode): number {
 
 const WaveformSvg = memo(function WaveformSvg({
   peaks,
-  leftPx,
+  clipOffset,
+  fullWidth,
   width,
   color,
 }: {
   peaks: readonly number[];
-  leftPx: number;
+  clipOffset: number;
+  fullWidth: number;
   width: number;
   color: string;
 }) {
   if (peaks.length === 0 || width <= 0) return null;
   const clampedW = Math.min(4096, Math.max(1, width));
-  const count = Math.max(2, Math.min(512, Math.ceil(clampedW / 2)));
-  const stride = Math.max(1, Math.ceil(peaks.length / count));
+  const count = Math.max(2, Math.min(1024, Math.ceil(clampedW / 2)));
+  const first = Math.floor(clipOffset / fullWidth * peaks.length);
+  const end = Math.min(peaks.length, Math.ceil((clipOffset + clampedW) / fullWidth * peaks.length));
+  const stride = Math.max(1, Math.ceil((end - first) / count));
   const amplitudes: number[] = [];
-  for (let start = 0; start < peaks.length; start += stride) {
+  for (let start = first; start < end; start += stride) {
     let peak = 0;
-    for (let i = start; i < Math.min(start + stride, peaks.length); i++) {
+    for (let i = start; i < Math.min(start + stride, end); i++) {
       peak = Math.max(peak, Math.abs(peaks[i]));
     }
     amplitudes.push(Math.min(1, peak));
   }
+  if (amplitudes.length === 0) return null;
   if (amplitudes.length === 1) amplitudes.push(amplitudes[0]);
 
   const last = amplitudes.length - 1;
@@ -70,8 +75,8 @@ const WaveformSvg = memo(function WaveformSvg({
     <svg
       viewBox={`0 0 ${last} 40`}
       preserveAspectRatio="none"
-      className="pointer-events-none absolute bottom-0 h-[78%]"
-      style={{ left: leftPx, width: clampedW }}
+      className="pointer-events-none absolute left-0 bottom-0 h-[78%]"
+      style={{ width: clampedW }}
       aria-hidden="true"
     >
       <line x1="0" x2={last} y1="20" y2="20" stroke={color} opacity="0.35" vectorEffect="non-scaling-stroke" />
@@ -120,6 +125,9 @@ export function Playlist({
   const visibleLeft = Math.max(0, scrollLeft - 120);
   const visibleRight = Math.min(timelineWidth, scrollLeft + viewportWidth + 120);
   const visibleWidth = Math.max(1, visibleRight - visibleLeft);
+  const liveWidth = liveWaveform
+    ? Math.max(24, liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate) * pxPerSec)
+    : 0;
   const firstBar = Math.max(0, Math.floor(visibleLeft / barPx));
   const lastBar = Math.min(barCount - 1, Math.ceil(visibleRight / barPx));
 
@@ -330,21 +338,8 @@ export function Playlist({
                 const visClipStart = Math.max(clipLeft, visibleLeft);
                 const visClipEnd = Math.min(clipLeft + clipWidth, visibleRight);
                 const visClipW = Math.max(0, visClipEnd - visClipStart);
-                const sliceStart =
-                  peaks.length > 0 && visClipW > 0
-                    ? Math.floor(((visClipStart - clipLeft) / clipWidth) * peaks.length)
-                    : 0;
-                const sliceEnd =
-                  peaks.length > 0 && visClipW > 0
-                    ? Math.min(
-                        peaks.length,
-                        Math.ceil(((visClipEnd - clipLeft) / clipWidth) * peaks.length),
-                      )
-                    : 0;
-                const visiblePeaks =
-                  visClipW > 0 && sliceEnd > sliceStart
-                    ? peaks.slice(sliceStart, sliceEnd)
-                    : [];
+                if (visClipW <= 0) return null;
+                const clipOffset = visClipStart - clipLeft;
                 return (
                   <div
                     key={clip.id}
@@ -353,23 +348,22 @@ export function Playlist({
                       event.dataTransfer.setData("text/0xide-clip-id", String(clip.id));
                       event.dataTransfer.effectAllowed = "move";
                       const left = event.currentTarget.getBoundingClientRect().left;
-                      setDragClip({ clipId: clip.id, offsetSec: (event.clientX - left) / pxPerSec });
+                      setDragClip({ clipId: clip.id, offsetSec: (event.clientX - left + clipOffset) / pxPerSec });
                     }}
                     onDragEnd={() => setDragClip(null)}
                     className="group absolute top-1.5 h-13 cursor-grab overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] text-xs active:cursor-grabbing"
                     style={{
-                      left: clipLeft,
-                      width: clipWidth,
+                      left: visClipStart,
+                      width: visClipW,
                     }}
                   >
-                    {visClipW > 0 && (
-                      <WaveformSvg
-                        peaks={visiblePeaks}
-                        leftPx={visClipStart - clipLeft}
-                        width={visClipW}
-                        color="var(--acc)"
-                      />
-                    )}
+                    <WaveformSvg
+                      peaks={peaks}
+                      clipOffset={clipOffset}
+                      fullWidth={clipWidth}
+                      width={visClipW}
+                      color="var(--acc)"
+                    />
                     <span className="pointer-events-none absolute inset-x-1.5 top-1 z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
@@ -421,31 +415,22 @@ export function Playlist({
 
               {liveWaveform &&
                 liveWaveform.track === track.id &&
-                liveWaveform.len > 0 && (
+                liveWaveform.len > 0 &&
+                liveWidth > visibleLeft && (
                   <div
                     className="pointer-events-none absolute top-1.5 h-13 overflow-hidden rounded border border-[var(--negative)] bg-[color-mix(in_srgb,var(--negative)_14%,transparent)]"
-                    style={{
-                      left: 0,
-                      width: Math.max(
-                        24,
-                        (liveWaveform.frame_count /
-                          Math.max(1, liveWaveform.sample_rate)) *
-                          pxPerSec,
-                      ),
-                    }}
+                    style={{ left: visibleLeft, width: Math.min(liveWidth, visibleRight) - visibleLeft }}
                   >
                     <WaveformSvg
                       peaks={liveWaveform.peaks.slice(0, liveWaveform.len)}
-                      leftPx={0}
-                      width={Math.min(
-                        visibleWidth,
-                        (liveWaveform.frame_count / Math.max(1, liveWaveform.sample_rate)) *
-                          pxPerSec,
-                      )}
+                      clipOffset={visibleLeft}
+                      fullWidth={liveWidth}
+                      width={Math.min(liveWidth, visibleRight) - visibleLeft}
                       color="var(--negative)"
                     />
                   </div>
                 )}
+
             </div>
           ))}
 
