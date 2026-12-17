@@ -23,8 +23,27 @@ import {
   describeParams,
   resetDeviceParams,
 } from "../lib/plugins";
-import type { TrackId, TrackSnapshot, VocalChainParams } from "../lib/ipc";
+import type {
+  PluginDescriptor,
+  PluginInstanceId,
+  TrackId,
+  TrackSnapshot,
+  VocalChainParams,
+} from "../lib/ipc";
+import {
+  FALLBACK_PLUGIN_CATALOG,
+  defaultParamsForDescriptor,
+} from "../lib/pluginCatalog";
 import { PluginEditor } from "./PluginEditor";
+import { PluginInstanceEditor } from "./PluginInstanceEditor";
+
+interface FloatingSuiteWindow {
+  trackId: TrackId;
+  instanceId: PluginInstanceId;
+  x: number;
+  y: number;
+  z: number;
+}
 
 interface FloatingPluginWindow {
   trackId: TrackId;
@@ -48,6 +67,13 @@ interface RackProps {
   onUpdateParams: (trackId: TrackId, params: VocalChainParams) => void;
   onToggleDevice: (trackId: TrackId, enabled: boolean[]) => void;
   onReorderDevices: (trackId: TrackId, order: number[]) => void;
+  pluginCatalog?: PluginDescriptor[];
+  onAddPlugin?: (trackId: TrackId, kind: number, params: number[]) => void;
+  onRemovePlugin?: (trackId: TrackId, instanceId: PluginInstanceId) => void;
+  onReorderPlugins?: (trackId: TrackId, order: PluginInstanceId[]) => void;
+  onTogglePlugin?: (trackId: TrackId, instanceId: PluginInstanceId, enabled: boolean) => void;
+  onUpdatePluginParams?: (trackId: TrackId, instanceId: PluginInstanceId, params: number[]) => void;
+  onResetPlugin?: (trackId: TrackId, instanceId: PluginInstanceId) => void;
   mixerSlot?: ReactNode;
 }
 
@@ -58,6 +84,13 @@ export function Rack({
   onUpdateParams,
   onToggleDevice,
   onReorderDevices,
+  pluginCatalog = FALLBACK_PLUGIN_CATALOG,
+  onAddPlugin,
+  onRemovePlugin,
+  onReorderPlugins,
+  onTogglePlugin,
+  onUpdatePluginParams,
+  onResetPlugin,
   mixerSlot,
 }: RackProps) {
   const [selectedDeviceByTrack, setSelectedDeviceByTrack] = useState<Record<TrackId, number>>({});
@@ -66,6 +99,9 @@ export function Rack({
   const [dragDev, setDragDev] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{ devId: number; after: boolean } | null>(null);
   const [floatingWindows, setFloatingWindows] = useState<FloatingPluginWindow[]>([]);
+  const [floatingSuiteWindows, setFloatingSuiteWindows] = useState<FloatingSuiteWindow[]>([]);
+  const [suiteSearch, setSuiteSearch] = useState("");
+  const [dragSuiteId, setDragSuiteId] = useState<PluginInstanceId | null>(null);
   const [selectedBandByWindow, setSelectedBandByWindow] = useState<Record<string, number>>({});
   const nextZRef = useRef(60);
   const dragWindowRef = useRef<{
@@ -144,6 +180,83 @@ export function Rack({
   const closeFloatingWindow = (trackId: TrackId, deviceId: number) => {
     setFloatingWindows((prev) =>
       prev.filter((w) => !(w.trackId === trackId && w.deviceId === deviceId)),
+    );
+  };
+
+  const openSuitePlugin = (instanceId: PluginInstanceId) => {
+    setMenu(null);
+    setAddMenu(null);
+    const trackId = track.id;
+    const key = `suite:${trackId}:${instanceId}`;
+    setFloatingSuiteWindows((prev) => {
+      const z = ++nextZRef.current;
+      if (prev.some((w) => `suite:${w.trackId}:${w.instanceId}` === key)) {
+        return prev.map((w) =>
+          `suite:${w.trackId}:${w.instanceId}` === key ? { ...w, z } : w,
+        );
+      }
+      const width = Math.min(540, Math.max(340, window.innerWidth - 16));
+      const offset = ((prev.length + floatingWindows.length) % 6) * 26;
+      const x = Math.max(
+        8,
+        Math.min(
+          window.innerWidth - width - 8,
+          Math.round((window.innerWidth - width) / 2) + offset,
+        ),
+      );
+      const y = Math.max(54, Math.min(window.innerHeight - 240, 84 + offset));
+      return [...prev, { trackId, instanceId, x, y, z }];
+    });
+  };
+
+  const focusSuiteWindow = (trackId: TrackId, instanceId: PluginInstanceId) => {
+    const z = ++nextZRef.current;
+    setFloatingSuiteWindows((prev) =>
+      prev.map((w) =>
+        w.trackId === trackId && w.instanceId === instanceId ? { ...w, z } : w,
+      ),
+    );
+  };
+
+  const closeSuiteWindow = (trackId: TrackId, instanceId: PluginInstanceId) => {
+    setFloatingSuiteWindows((prev) =>
+      prev.filter((w) => !(w.trackId === trackId && w.instanceId === instanceId)),
+    );
+  };
+
+  const startSuiteDrag = (
+    win: FloatingSuiteWindow,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    const key = `suite:${win.trackId}:${win.instanceId}`;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragWindowRef.current = {
+      key,
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX: win.x,
+      startY: win.y,
+    };
+    event.stopPropagation();
+  };
+
+  const moveSuiteDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragWindowRef.current;
+    if (!drag || drag.pointerId !== event.pointerId || !drag.key.startsWith("suite:")) return;
+    const dx = event.clientX - drag.startClientX;
+    const dy = event.clientY - drag.startClientY;
+    setFloatingSuiteWindows((prev) =>
+      prev.map((w) =>
+        `suite:${w.trackId}:${w.instanceId}` === drag.key
+          ? {
+              ...w,
+              x: Math.max(4, Math.min(window.innerWidth - 140, drag.startX + dx)),
+              y: Math.max(4, Math.min(window.innerHeight - 36, drag.startY + dy)),
+            }
+          : w,
+      ),
     );
   };
 
@@ -469,10 +582,93 @@ export function Rack({
               </div>
             );
           })}
-          {visibleIds.length === 0 && (
+          {visibleIds.length === 0 && (track.plugins?.length ?? 0) === 0 && (
             <p className="text-[10px] text-[var(--fg-muted)]">
               Chain is empty — add a plugin from “+ Add Plugin”.
             </p>
+          )}
+          {(track.plugins?.length ?? 0) > 0 && (
+            <div className="mt-1 flex flex-col gap-1 border-t border-[var(--edge)] pt-1.5">
+              <span className="px-1 text-[9px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                0xide Plugin Suite ({track.plugins?.length ?? 0}/16)
+              </span>
+              {(track.plugins ?? []).map((inst) => {
+                const desc = pluginCatalog.find((d) => d.kind === inst.kind);
+                const label = desc?.name ?? `Plugin #${inst.kind}`;
+                const category = desc?.category ?? "FX";
+                return (
+                  <div
+                    key={inst.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDragSuiteId(inst.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(inst.id));
+                    }}
+                    onDragOver={(e) => {
+                      if (dragSuiteId !== null && dragSuiteId !== inst.id) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragSuiteId === null || dragSuiteId === inst.id) return;
+                      const ids = (track.plugins ?? []).map((x) => x.id);
+                      const from = ids.indexOf(dragSuiteId);
+                      const to = ids.indexOf(inst.id);
+                      if (from >= 0 && to >= 0) {
+                        ids.splice(from, 1);
+                        ids.splice(to, 0, dragSuiteId);
+                        onReorderPlugins?.(track.id, ids);
+                      }
+                      setDragSuiteId(null);
+                    }}
+                    onDragEnd={() => setDragSuiteId(null)}
+                    onClick={() => openSuitePlugin(inst.id)}
+                    className={`group flex cursor-pointer items-center gap-1.5 rounded border px-1.5 py-1 text-[11px] transition-colors ${
+                      inst.enabled
+                        ? "border-[var(--edge)] bg-[var(--glass)] hover:border-[var(--acc)]"
+                        : "border-transparent bg-[var(--glass-deep)] opacity-55 hover:opacity-80"
+                    }`}
+                  >
+                    <GripVertical size={11} className="shrink-0 cursor-grab text-[var(--fg-muted)]" />
+                    <button
+                      type="button"
+                      className={`rounded p-0.5 ${
+                        inst.enabled ? "text-[var(--acc)]" : "text-[var(--fg-muted)]"
+                      }`}
+                      title={inst.enabled ? "Bypass plugin" : "Enable plugin"}
+                      aria-label={`Toggle ${label}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTogglePlugin?.(track.id, inst.id, !inst.enabled);
+                      }}
+                    >
+                      <Power size={11} />
+                    </button>
+                    <span className="min-w-0 flex-1 truncate font-medium text-[var(--fg)]">
+                      {label}
+                    </span>
+                    <span className="rounded bg-[var(--glass-deep)] px-1 py-0 text-[9px] text-[var(--fg-muted)]">
+                      {category}
+                    </span>
+                    <button
+                      type="button"
+                      className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--negative)]"
+                      title={`Remove ${label}`}
+                      aria-label={`Remove ${label}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeSuiteWindow(track.id, inst.id);
+                        onRemovePlugin?.(track.id, inst.id);
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -593,35 +789,96 @@ export function Rack({
               onClick={() => setAddMenu(null)}
             />
             <div
-              className="glass-panel fixed z-50 w-56 rounded border border-[var(--edge)] p-1 text-[11px] shadow-xl"
+              className="glass-panel fixed z-50 flex max-h-[380px] w-64 flex-col rounded border border-[var(--edge)] p-1.5 text-[11px] shadow-xl"
               style={{
-                left: Math.max(8, Math.min(window.innerWidth - 240, addMenu.x)),
-                top: Math.max(8, Math.min(window.innerHeight - 280, addMenu.y)),
+                left: Math.max(8, Math.min(window.innerWidth - 268, addMenu.x)),
+                top: Math.max(8, Math.min(window.innerHeight - 390, addMenu.y)),
               }}
               role="menu"
               aria-label="Add plugin"
             >
-              <div className="px-2 py-1 font-semibold text-[var(--fg)]">Add plugin</div>
-              {DEVICE_META.map((d) => {
-                const isVisible = visibleIds.includes(d.id);
-                return (
-                  <button
-                    key={d.id}
-                    className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)] disabled:opacity-40"
-                    disabled={isVisible}
-                    onClick={() => {
-                      setAddMenu(null);
-                      addDevice(d.id);
-                    }}
-                  >
-                    <span>
-                      {d.name}{" "}
-                      <span className="text-[10px] text-[var(--fg-muted)]">{d.subtitle}</span>
-                    </span>
-                    {isVisible ? <span className="text-[10px]">✓</span> : null}
-                  </button>
-                );
-              })}
+              <input
+                type="text"
+                value={suiteSearch}
+                onChange={(e) => setSuiteSearch(e.target.value)}
+                placeholder="Search plugins..."
+                autoFocus
+                className="mb-1.5 h-6 w-full rounded border border-[var(--edge)] bg-[var(--glass-deep)] px-2 text-[11px] text-[var(--fg)] outline-none focus:border-[var(--acc)]"
+              />
+              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                {(() => {
+                  const q = suiteSearch.trim().toLowerCase();
+                  const filteredStock = DEVICE_META.filter(
+                    (d) => !q || d.name.toLowerCase().includes(q) || d.subtitle.toLowerCase().includes(q),
+                  );
+                  const filteredSuite = pluginCatalog.filter(
+                    (d) =>
+                      !q ||
+                      d.name.toLowerCase().includes(q) ||
+                      d.category.toLowerCase().includes(q) ||
+                      d.description.toLowerCase().includes(q),
+                  );
+                  const categories = Array.from(new Set(filteredSuite.map((d) => d.category)));
+                  const rackFull = (track.plugins?.length ?? 0) >= 16;
+                  return (
+                    <>
+                      {filteredStock.length > 0 && (
+                        <div className="mb-1.5">
+                          <div className="px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                            Stock Chain
+                          </div>
+                          {filteredStock.map((d) => {
+                            const isVisible = visibleIds.includes(d.id);
+                            return (
+                              <button
+                                key={d.id}
+                                className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)] disabled:opacity-40"
+                                disabled={isVisible}
+                                onClick={() => {
+                                  setAddMenu(null);
+                                  setSuiteSearch("");
+                                  addDevice(d.id);
+                                }}
+                              >
+                                <span>
+                                  {d.name}{" "}
+                                  <span className="text-[10px] text-[var(--fg-muted)]">{d.subtitle}</span>
+                                </span>
+                                {isVisible ? <span className="text-[10px]">✓</span> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {categories.map((cat) => (
+                        <div key={cat} className="mb-1.5">
+                          <div className="px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--acc)]">
+                            {cat}
+                          </div>
+                          {filteredSuite
+                            .filter((d) => d.category === cat)
+                            .map((d) => (
+                              <button
+                                key={d.kind}
+                                disabled={rackFull}
+                                title={d.description}
+                                className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-[var(--glass-hover)] disabled:opacity-40"
+                                onClick={() => {
+                                  setAddMenu(null);
+                                  setSuiteSearch("");
+                                  onAddPlugin?.(track.id, d.kind, defaultParamsForDescriptor(d));
+                                }}
+                              >
+                                <span className="truncate">{d.name}</span>
+                                <span className="text-[9px] text-[var(--fg-muted)]">Suite</span>
+                              </button>
+                            ))}
+                        </div>
+                      ))}
+                    </>
+                  );
+                })()}
+              </div>
             </div>
           </>,
           document.body,
@@ -710,6 +967,78 @@ export function Rack({
                       onSelectBand={(index) =>
                         setSelectedBandByWindow((prev) => ({ ...prev, [key]: index }))
                       }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </>,
+          document.body,
+        )}
+      {/* Ferestre plutitoare pentru 0xide Plugin Suite */}
+      {floatingSuiteWindows.length > 0 &&
+        createPortal(
+          <>
+            {floatingSuiteWindows.map((win) => {
+              const winTrack = tracks.find((t) => t.id === win.trackId);
+              const inst = winTrack?.plugins?.find((x) => x.id === win.instanceId);
+              if (!winTrack || !inst) return null;
+              const desc = pluginCatalog.find((d) => d.kind === inst.kind);
+              if (!desc) return null;
+              const key = `suite:${win.trackId}:${win.instanceId}`;
+              const width = Math.min(540, Math.max(340, window.innerWidth - 16));
+              return (
+                <div
+                  key={key}
+                  role="dialog"
+                  aria-label={`${desc.name} — ${winTrack.name}`}
+                  className="plugin-window glass-panel fixed flex max-h-[calc(100vh-16px)] flex-col overflow-hidden rounded-xl text-xs"
+                  style={{ left: win.x, top: win.y, width, zIndex: win.z }}
+                  onPointerDown={() => focusSuiteWindow(win.trackId, win.instanceId)}
+                >
+                  <div
+                    className="flex shrink-0 cursor-grab touch-none select-none items-center gap-2 border-b border-[var(--edge)] px-3 py-2 active:cursor-grabbing"
+                    onPointerDown={(e) => startSuiteDrag(win, e)}
+                    onPointerMove={moveSuiteDrag}
+                    onPointerUp={endFloatingDrag}
+                    onPointerCancel={endFloatingDrag}
+                  >
+                    <span className="font-semibold text-[var(--fg)]">{desc.name}</span>
+                    <span className="rounded bg-[var(--glass-deep)] px-1.5 py-0.5 text-[10px] text-[var(--acc)]">
+                      {desc.category}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-[var(--fg-2)]">
+                      {winTrack.name} (#{winTrack.id})
+                    </span>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button
+                        className="daw-btn px-2 py-0.5 text-[11px]"
+                        data-active={inst.enabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTogglePlugin?.(win.trackId, win.instanceId, !inst.enabled);
+                        }}
+                      >
+                        {inst.enabled ? "Enabled" : "Bypassed"}
+                      </button>
+                      <button
+                        className="daw-btn px-1.5 py-0.5"
+                        onClick={() => closeSuiteWindow(win.trackId, win.instanceId)}
+                        aria-label={`Close ${desc.name}`}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <PluginInstanceEditor
+                      trackId={win.trackId}
+                      instance={inst}
+                      descriptor={desc}
+                      onUpdateParams={(next) =>
+                        onUpdatePluginParams?.(win.trackId, win.instanceId, next)
+                      }
+                      onReset={() => onResetPlugin?.(win.trackId, win.instanceId)}
                     />
                   </div>
                 </div>

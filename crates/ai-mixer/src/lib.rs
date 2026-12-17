@@ -1557,3 +1557,70 @@ impl AiMixer {
         Self::parse_mix_json(&raw_content, &valid_tracks)
     }
 }
+
+/// Concise catalog summary of the 0xide Plugin Suite for AI system prompts.
+pub fn plugin_catalog_prompt_summary() -> String {
+    let mut out = String::from("0xide Plugin Suite catalog (kind: name [category] — use_cases):\n");
+    for desc in shared::plugins::PLUGIN_CATALOG {
+        out.push_str(&format!(
+            "- {}: {} [{}] ({} params) — {}\n",
+            desc.kind,
+            desc.name,
+            desc.category,
+            desc.params.len(),
+            desc.use_cases
+        ));
+    }
+    out
+}
+
+/// Validates and clamps a plugin parameter vector against the shared catalog descriptor.
+pub fn validate_plugin_params(kind: u16, params: &[f32]) -> Result<Vec<f32>, String> {
+    let desc =
+        shared::plugins::descriptor(kind).ok_or_else(|| format!("unknown plugin kind {kind}"))?;
+    if params.len() > shared::plugins::MAX_PLUGIN_PARAMS {
+        return Err(format!(
+            "too many params for {} ({} > {})",
+            desc.name,
+            params.len(),
+            shared::plugins::MAX_PLUGIN_PARAMS
+        ));
+    }
+    if params.iter().any(|v| !v.is_finite()) {
+        return Err(format!("non-finite parameter value for {}", desc.name));
+    }
+    shared::plugins::clamp_params(kind, params)
+        .ok_or_else(|| format!("unknown plugin kind {kind}"))
+}
+
+#[cfg(test)]
+mod plugin_suite_ai_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_summary_lists_all_twenty_plugins() {
+        let summary = plugin_catalog_prompt_summary();
+        assert!(summary.contains("100: Pitch Correct"));
+        assert!(summary.contains("114: Baxandall"));
+        assert!(summary.contains("119: ADT"));
+        assert_eq!(summary.lines().count(), 21);
+    }
+
+    #[test]
+    fn validate_plugin_params_clamps_and_rejects_invalid() {
+        assert!(validate_plugin_params(999, &[0.0]).is_err());
+        assert!(
+            validate_plugin_params(shared::plugins::PLUGIN_KIND_PRESSURE5, &[f32::NAN]).is_err()
+        );
+        let mut raw =
+            shared::plugins::default_params(shared::plugins::PLUGIN_KIND_PRESSURE5).unwrap();
+        raw[0] = 999.0;
+        raw[1] = -50.0;
+        let clamped = validate_plugin_params(shared::plugins::PLUGIN_KIND_PRESSURE5, &raw)
+            .expect("valid pressure5 params");
+        assert!(shared::plugins::params_in_range(
+            shared::plugins::PLUGIN_KIND_PRESSURE5,
+            &clamped
+        ));
+    }
+}

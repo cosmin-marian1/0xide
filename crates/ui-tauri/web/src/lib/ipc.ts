@@ -2,9 +2,49 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type TrackId = number;
 export type ClipId = number;
+export type PluginInstanceId = number;
 export type TrackKind = "Audio" | "Vocal";
 export type AuxBus = "Reverb" | "Delay";
 export type Provider = "Ollama" | "OpenAiCompatible";
+export type PluginParamTaper = "linear" | "log" | "discrete";
+
+export interface PluginParamDescriptor {
+  key: string;
+  name: string;
+  unit: string;
+  min: number;
+  max: number;
+  default: number;
+  taper: PluginParamTaper;
+  description: string;
+}
+
+export interface PluginDescriptor {
+  kind: number;
+  name: string;
+  category: string;
+  params: PluginParamDescriptor[];
+  description: string;
+  use_cases: string;
+}
+
+export interface PluginInstanceSettings {
+  id: PluginInstanceId;
+  kind: number;
+  enabled: boolean;
+  params: number[];
+}
+
+export interface PluginMeter {
+  id: PluginInstanceId;
+  gain_reduction_db: number;
+  input_peak: number;
+  output_peak: number;
+  detected_pitch_hz?: number;
+  target_pitch_hz?: number;
+  confidence?: number;
+  band_gr_db?: number[];
+}
 
 export interface EqBand {
   freq_hz: number;
@@ -81,6 +121,7 @@ export interface TrackSnapshot {
   params: VocalChainParams;
   order: number[];
   device_enabled: boolean[];
+  plugins?: PluginInstanceSettings[];
   gain: number;
   reverb_send: number;
   delay_send: number;
@@ -160,7 +201,32 @@ export type EngineCommand =
   | { SetTrackSolo: [TrackId, boolean] }
   | { SetTrackParams: [TrackId, VocalChainParams] }
   | { SetTrackOrder: [TrackId, number[]] }
-  | { SetTrackDeviceEnabled: [TrackId, boolean[]] };
+  | { SetTrackDeviceEnabled: [TrackId, boolean[]] }
+  | {
+      AddPlugin: {
+        track: TrackId;
+        id: PluginInstanceId;
+        kind: number;
+        params: number[];
+      };
+    }
+  | { RemovePlugin: { track: TrackId; instance: PluginInstanceId } }
+  | { ReorderPlugins: { track: TrackId; order: PluginInstanceId[] } }
+  | {
+      SetPluginEnabled: {
+        track: TrackId;
+        instance: PluginInstanceId;
+        enabled: boolean;
+      };
+    }
+  | {
+      SetPluginParams: {
+        track: TrackId;
+        instance: PluginInstanceId;
+        params: number[];
+      };
+    }
+  | { ResetPlugin: { track: TrackId; instance: PluginInstanceId } };
 
 export function defaultVocalChainParams(): VocalChainParams {
   return {
@@ -247,6 +313,24 @@ export async function fetchTrackClips(track: TrackId): Promise<UiClip[] | null> 
 export async function fetchProjectSnapshot(): Promise<ProjectSnapshot | null> {
   if (!isTauriRuntime()) return null;
   return invoke<ProjectSnapshot | null>("project_snapshot");
+}
+
+export async function fetchPluginCatalog(): Promise<PluginDescriptor[] | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<PluginDescriptor[]>("plugin_catalog");
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPluginMeters(track: TrackId): Promise<PluginMeter[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<PluginMeter[]>("plugin_meters", { track });
+  } catch {
+    return [];
+  }
 }
 
 /** Deschide editorul pluginului într-o fereastră Tauri proprie (sau fereastră de browser în dev). */

@@ -14,6 +14,7 @@ import { telemetrySnapshot, useMeterFlag, useTelemetry } from "./hooks/useTeleme
 import {
   dbToLinear,
   defaultVocalChainParams,
+  fetchPluginCatalog,
   fetchProjectSnapshot,
   fetchTrackClips,
   isTauriRuntime,
@@ -26,10 +27,13 @@ import {
   type AuxBus,
   type ClipId,
   type EngineCommand,
+  type PluginDescriptor,
+  type PluginInstanceId,
   type ProjectSnapshot,
   type TrackId,
   type VocalChainParams,
 } from "./lib/ipc";
+import { FALLBACK_PLUGIN_CATALOG, defaultParamsForDescriptor } from "./lib/pluginCatalog";
 import { broadcastProjectChanged, onProjectChanged } from "./lib/events";
 
 function initialProject(): ProjectSnapshot {
@@ -116,6 +120,14 @@ export function App() {
   });
   const [inputMonitoring, setInputMonitoring] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
+  const [pluginCatalog, setPluginCatalog] = useState<PluginDescriptor[]>(FALLBACK_PLUGIN_CATALOG);
+  const nextPluginInstanceIdRef = useRef<PluginInstanceId>(1);
+
+  useEffect(() => {
+    void fetchPluginCatalog().then((cat) => {
+      if (cat && cat.length > 0) setPluginCatalog(cat);
+    });
+  }, []);
   const [aiOpen, setAiOpen] = useState(() => {
     return window.localStorage.getItem("0xide-ai-open") !== "closed";
   });
@@ -812,6 +824,113 @@ export function App() {
                 ),
               }));
               void dispatch({ SetTrackOrder: [id, order] });
+            }}
+            pluginCatalog={pluginCatalog}
+            onAddPlugin={(trackId, kind, params) => {
+              const existingMax = project.tracks.reduce(
+                (acc, t) =>
+                  Math.max(
+                    acc,
+                    ...(t.plugins ?? []).map((pl) => pl.id),
+                  ),
+                0,
+              );
+              const nextId = Math.max(nextPluginInstanceIdRef.current, existingMax + 1);
+              nextPluginInstanceIdRef.current = nextId + 1;
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === trackId
+                    ? {
+                        ...t,
+                        plugins: [
+                          ...(t.plugins ?? []),
+                          { id: nextId, kind, enabled: true, params },
+                        ],
+                      }
+                    : t,
+                ),
+              }));
+              void dispatch({ AddPlugin: { track: trackId, id: nextId, kind, params } });
+            }}
+            onRemovePlugin={(trackId, instanceId) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === trackId
+                    ? {
+                        ...t,
+                        plugins: (t.plugins ?? []).filter((pl) => pl.id !== instanceId),
+                      }
+                    : t,
+                ),
+              }));
+              void dispatch({ RemovePlugin: { track: trackId, instance: instanceId } });
+            }}
+            onReorderPlugins={(trackId, order) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) => {
+                  if (t.id !== trackId) return t;
+                  const byId = new Map((t.plugins ?? []).map((pl) => [pl.id, pl]));
+                  const reordered = order
+                    .map((pid) => byId.get(pid))
+                    .filter((pl): pl is NonNullable<typeof pl> => pl != null);
+                  return { ...t, plugins: reordered };
+                }),
+              }));
+              void dispatch({ ReorderPlugins: { track: trackId, order } });
+            }}
+            onTogglePlugin={(trackId, instanceId, enabled) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === trackId
+                    ? {
+                        ...t,
+                        plugins: (t.plugins ?? []).map((pl) =>
+                          pl.id === instanceId ? { ...pl, enabled } : pl,
+                        ),
+                      }
+                    : t,
+                ),
+              }));
+              void dispatch({ SetPluginEnabled: { track: trackId, instance: instanceId, enabled } });
+            }}
+            onUpdatePluginParams={(trackId, instanceId, params) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === trackId
+                    ? {
+                        ...t,
+                        plugins: (t.plugins ?? []).map((pl) =>
+                          pl.id === instanceId ? { ...pl, params } : pl,
+                        ),
+                      }
+                    : t,
+                ),
+              }));
+              void dispatch({ SetPluginParams: { track: trackId, instance: instanceId, params } });
+            }}
+            onResetPlugin={(trackId, instanceId) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) => {
+                  if (t.id !== trackId) return t;
+                  return {
+                    ...t,
+                    plugins: (t.plugins ?? []).map((pl) => {
+                      if (pl.id !== instanceId) return pl;
+                      const desc = pluginCatalog.find((d) => d.kind === pl.kind);
+                      return desc
+                        ? { ...pl, params: defaultParamsForDescriptor(desc) }
+                        : pl;
+                    }),
+                  };
+                }),
+              }));
+              void dispatch({ ResetPlugin: { track: trackId, instance: instanceId } });
             }}
             mixerSlot={
               <div className="flex h-full min-h-0 w-full">
