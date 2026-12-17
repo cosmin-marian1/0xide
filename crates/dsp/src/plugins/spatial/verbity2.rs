@@ -130,8 +130,8 @@ impl DspPlugin for Verbity2Plugin {
     fn reset(&mut self) {
         self.pre_l.clear();
         self.pre_r.clear();
-        for i in 0..4 {
-            self.fdn[i].clear();
+        for line in &mut self.fdn {
+            line.clear();
         }
         self.damp_a = [0.0; 4];
         self.damp_b = [0.0; 4];
