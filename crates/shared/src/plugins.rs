@@ -23,7 +23,7 @@ pub struct PluginInstanceSettings {
     pub params: Vec<f32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PluginDescriptor {
     pub kind: u16,
     pub name: &'static str,
@@ -32,7 +32,7 @@ pub struct PluginDescriptor {
     pub description: &'static str,
     pub use_cases: &'static str,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PluginParamDescriptor {
     pub key: &'static str,
     pub name: &'static str,
