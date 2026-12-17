@@ -31,6 +31,7 @@ import {
   type TrackId,
   type VocalChainParams,
 } from "./lib/ipc";
+import { broadcastProjectChanged, onProjectChanged } from "./lib/events";
 
 function initialProject(): ProjectSnapshot {
   if (isTauriRuntime()) return { bpm: 128, tracks: [] };
@@ -130,6 +131,19 @@ export function App() {
   }, [syncProject]);
 
   useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void onProjectChanged((source) => {
+      if (source === "main") return;
+      void syncProject(false).catch(() => {});
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [syncProject]);
+
+  useEffect(() => {
     if (!dirty) return;
     const id = window.setInterval(() => {
       if (autosaveInFlightRef.current) return;
@@ -159,6 +173,7 @@ export function App() {
           setDirty(true);
           const kind = typeof cmd === "string" ? cmd : Object.keys(cmd)[0];
           await syncProject(clipEdits.has(kind));
+          void broadcastProjectChanged("main");
         }
         return true;
       } catch (e) {

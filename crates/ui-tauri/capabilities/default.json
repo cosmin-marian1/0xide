@@ -1,10 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for 0xide main window",
-  "windows": ["main"],
+  "description": "Default capabilities for 0xide main and plugin pop-out windows",
+  "windows": ["main", "plugin-*"],
   "permissions": [
     "core:default",
+    "core:event:default",
+    "core:window:allow-close",
     "dialog:allow-open",
     "dialog:allow-save"
   ]

@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::save_project,
             commands::load_project,
             commands::autosave_project,
+            commands::open_plugin_window,
             browser::list_audio_files,
             browser::preview_audio,
             recovery::recovery_available,

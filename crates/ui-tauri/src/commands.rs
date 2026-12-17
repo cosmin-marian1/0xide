@@ -6,7 +6,7 @@ use shared::{
     AiEngineerRequest, AiEngineerResponse, AudioAnalysisReport, EngineCommand, MeterSnapshot,
     TrackId, VocalChainParams,
 };
-use tauri::{ipc::Channel, State};
+use tauri::{ipc::Channel, Manager, State};
 
 use crate::engine_state::EngineState;
 
@@ -207,4 +207,38 @@ pub async fn autosave_project(state: State<'_, EngineState>, path: PathBuf) -> R
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_plugin_window(
+    app: tauri::AppHandle,
+    track: TrackId,
+    device: u32,
+    title: String,
+) -> Result<(), String> {
+    let device = device.min(6);
+    let label = format!("plugin-{}-{}", track.0, device);
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let script = format!(
+        "window.__OXIDE_PLUGIN__ = {{ device: {device}, track: {} }};",
+        track.0
+    );
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        label,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title(title)
+    .inner_size(920.0, 620.0)
+    .min_inner_size(640.0, 420.0)
+    .resizable(true)
+    .initialization_script(&script)
+    .build()
+    .map_err(|error| error.to_string())?;
+    Ok(())
 }

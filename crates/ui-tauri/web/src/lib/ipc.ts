@@ -244,6 +244,23 @@ export async function fetchProjectSnapshot(): Promise<ProjectSnapshot | null> {
   return invoke<ProjectSnapshot | null>("project_snapshot");
 }
 
+/** Deschide editorul pluginului într-o fereastră Tauri proprie (sau fereastră de browser în dev). */
+export async function openPluginWindow(
+  track: TrackId,
+  device: number,
+  title: string,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(
+      `/?plugin=${device}&track=${track}`,
+      `plugin-${track}-${device}`,
+      "popup=yes,width=920,height=620",
+    );
+    return;
+  }
+  await invoke<void>("open_plugin_window", { track, device, title });
+}
+
 export async function fetchAnalysisInput(
   track: TrackId,
 ): Promise<[number, number[]]> {
