@@ -11,6 +11,7 @@ mod factory;
 pub mod pitch;
 mod rack;
 pub mod tonal;
+pub mod tone;
 mod saturation;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
@@ -21,6 +22,7 @@ pub use pitch::{
 };
 pub use rack::{DspPlugin, MockGainPlugin, PluginMeter, PluginRack};
 pub use tonal::BaxandallPlugin;
+pub use tone::{Air3Plugin, ExciterPlugin};
 pub use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 
 #[cfg(test)]
