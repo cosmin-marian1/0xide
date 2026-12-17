@@ -176,21 +176,29 @@ export function Transport({
         </div>
       </div>
 
-      <div className="flex w-36 flex-col gap-1" title="Maxim stereo pe piste">
-        {[peakL, peakR].map((level, idx) => (
-          <div key={idx} className="h-2 w-full overflow-hidden rounded-sm bg-[var(--glass-deep)]">
-            <div
-              className="h-full transition-[width] duration-75"
-              style={{
-                width: `${Math.min(100, Math.round(level * 100))}%`,
-                background:
-                  level > 0.92
-                    ? "var(--negative)"
-                    : level > 0.72
-                      ? "var(--warn)"
-                      : "var(--positive)",
-              }}
-            />
+      <div className="flex w-40 flex-col gap-1" title="Maxim stereo pe piste">
+        {[
+          { label: "L", level: peakL },
+          { label: "R", level: peakR },
+        ].map(({ label, level }) => (
+          <div key={label} className="flex items-center gap-1.5">
+            <span className="font-mono-num w-2.5 text-[9px] text-[var(--fg-muted)]">
+              {label}
+            </span>
+            <div className="h-2 flex-1 overflow-hidden rounded-sm border border-[var(--edge)] bg-[var(--glass-deep)]">
+              <div
+                className="h-full transition-[width] duration-75"
+                style={{
+                  width: `${Math.min(100, Math.round(level * 100))}%`,
+                  background:
+                    level > 0.92
+                      ? "var(--negative)"
+                      : level > 0.72
+                        ? "var(--warn)"
+                        : "var(--positive)",
+                }}
+              />
+            </div>
           </div>
         ))}
       </div>
