@@ -119,7 +119,7 @@ export function Rack({
             <span className="font-medium text-[var(--fg)]">
               6-Band Parametric EQ
               <span className="ml-2 text-[10px] font-normal text-[var(--fg-muted)]">
-                Drag = Freq/Gain · Wheel = Q · Dbl-click = Reset
+                Trage pentru frecvență și câștig · Scroll reglează Q
               </span>
             </span>
             <div className="flex items-center gap-1 text-[10px] text-[var(--fg-2)]">
@@ -139,6 +139,7 @@ export function Rack({
           </div>
           <div className="min-h-0 flex-1">
             <EqSpectrum
+              key={track.id}
               params={p}
               eqEnabled={track.device_enabled[2] ?? true}
               spectrum={spectrum}
