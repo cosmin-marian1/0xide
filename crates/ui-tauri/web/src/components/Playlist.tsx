@@ -1,5 +1,5 @@
 import { Plus, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ClipId, TrackId, TrackSnapshot, WaveformPeaks } from "../lib/ipc";
 
 type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
@@ -97,13 +97,29 @@ export function Playlist({
 }: PlaylistProps) {
   const [pxPerSec, setPxPerSec] = useState(56);
   const [snap, setSnap] = useState<SnapMode>("beat");
-  const [dragClip, setDragClip] = useState<{ clipId: ClipId; trackId: TrackId } | null>(null);
+  const [dragClip, setDragClip] = useState<{ clipId: ClipId; offsetSec: number } | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
 
-  const totalSecs = 32;
+  const minDuration = Math.max(32, playheadSec + 2);
+  const totalSecs = Math.max(minDuration, ...tracks.flatMap((track) =>
+    track.clips.map((clip) => clip.start_sec + clip.dur_sec + 2),
+  ));
   const timelineWidth = totalSecs * pxPerSec;
   const beatSec = 60 / Math.max(40, bpm);
   const barCount = Math.ceil(totalSecs / (beatSec * 4));
   const hasAnyClips = tracks.some((t) => t.clips.length > 0);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const zoomWithWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      setPxPerSec((zoom) => Math.max(24, Math.min(180, zoom + (event.deltaY < 0 ? 10 : -10))));
+    };
+    viewport.addEventListener("wheel", zoomWithWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", zoomWithWheel);
+  }, []);
 
   return (
     <section className="glass-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
@@ -150,13 +166,8 @@ export function Playlist({
       </div>
 
       <div
+        ref={viewportRef}
         className="flex min-h-0 flex-1 overflow-auto"
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            setPxPerSec((z) => Math.max(24, Math.min(180, z + (e.deltaY < 0 ? 10 : -10))));
-          }
-        }}
       >
         {/* Track headers */}
         <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--glass)]">
@@ -259,7 +270,7 @@ export function Playlist({
                 if (dragClip) {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const startSec = snapSeconds(
-                    (e.clientX - rect.left) / pxPerSec,
+                    (e.clientX - rect.left) / pxPerSec - dragClip.offsetSec,
                     bpm,
                     snap,
                   );
@@ -277,7 +288,12 @@ export function Playlist({
                   <div
                     key={clip.id}
                     draggable
-                    onDragStart={() => setDragClip({ clipId: clip.id, trackId: track.id })}
+                    onDragStart={(event) => {
+                      event.dataTransfer.setData("text/0xide-clip-id", String(clip.id));
+                      event.dataTransfer.effectAllowed = "move";
+                      const left = event.currentTarget.getBoundingClientRect().left;
+                      setDragClip({ clipId: clip.id, offsetSec: (event.clientX - left) / pxPerSec });
+                    }}
                     onDragEnd={() => setDragClip(null)}
                     className="glass-deep absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
                     style={{

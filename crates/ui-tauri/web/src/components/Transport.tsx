@@ -1,5 +1,5 @@
 import { Circle, Headphones, Play, RotateCcw, Square } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { MeterSnapshot, TrackId } from "../lib/ipc";
 
 interface TransportProps {
@@ -45,6 +45,7 @@ export function Transport({
   onSetBpm,
 }: TransportProps) {
   const tapTimesRef = useRef<number[]>([]);
+  const [bpmDraft, setBpmDraft] = useState<string | null>(null);
 
   const handleTap = () => {
     const now = performance.now();
@@ -123,10 +124,20 @@ export function Transport({
             min={40}
             max={240}
             step={0.5}
-            value={bpm}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (Number.isFinite(v) && v >= 40 && v <= 240) onSetBpm(v);
+            value={bpmDraft ?? bpm}
+            onChange={(e) => setBpmDraft(e.target.value)}
+            onBlur={() => {
+              if (bpmDraft === null) return;
+              const value = Number(bpmDraft);
+              setBpmDraft(null);
+              if (value >= 40 && value <= 240 && value !== bpm) onSetBpm(value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setBpmDraft(null);
+              }
             }}
             className="font-mono-num w-14 bg-transparent text-right text-[var(--fg)] outline-none"
             aria-label="Tempo BPM"
