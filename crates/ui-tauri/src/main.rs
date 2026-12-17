@@ -3,6 +3,7 @@
 mod browser;
 mod commands;
 mod engine_state;
+mod recovery;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
@@ -27,6 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::autosave_project,
             browser::list_audio_files,
             browser::preview_audio,
+            recovery::recovery_available,
+            recovery::write_recovery,
+            recovery::restore_recovery,
+            recovery::dismiss_recovery,
         ])
         .run(tauri::generate_context!())?;
     Ok(())
