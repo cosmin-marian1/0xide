@@ -7,11 +7,13 @@ impl OxideApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (undo, redo, space, rec, mute, solo, bypass, esc, del) = ctx.input(|i| {
+        let (save, open, undo, redo, space, rec, mute, solo, bypass, esc, del) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let z = i.key_pressed(egui::Key::Z);
             let y = i.key_pressed(egui::Key::Y);
             (
+                cmd && i.key_pressed(egui::Key::S),
+                cmd && i.key_pressed(egui::Key::O),
                 cmd && z && !i.modifiers.shift,
                 (cmd && z && i.modifiers.shift) || (cmd && y),
                 i.key_pressed(egui::Key::Space),
@@ -23,6 +25,16 @@ impl OxideApp {
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
             )
         });
+        if save {
+            let path = std::path::PathBuf::from(self.project_path.trim());
+            self.save_project_to(&path);
+            return;
+        }
+        if open {
+            let path = std::path::PathBuf::from(self.project_path.trim());
+            self.load_project_from(&path);
+            return;
+        }
         if undo {
             self.undo();
             return;

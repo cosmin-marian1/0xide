@@ -73,6 +73,8 @@ impl eframe::App for OxideApp {
             self.sidebar_open = false;
         }
 
+        self.poll_autosave();
+
         egui::TopBottomPanel::top("menu_bar")
             .frame(
                 Frame::new()
@@ -83,6 +85,36 @@ impl eframe::App for OxideApp {
             .show(ctx, |ui| {
                 self.render_menu_bar(ui, meters);
             });
+
+        if self.recovery_available {
+            egui::TopBottomPanel::top("recovery_banner")
+                .frame(
+                    Frame::new()
+                        .fill(theme::BG_WIDGET)
+                        .inner_margin(egui::Margin::symmetric(12, 4))
+                        .stroke(Stroke::new(1.0_f32, theme::ACCENT_LILAC)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} Copie de recuperare disponibilă ({})",
+                                egui_phosphor::regular::WARNING,
+                                self.autosave_path.display()
+                            ))
+                            .small()
+                            .color(theme::ACCENT_LILAC),
+                        );
+                        if ui.small_button("Recuperează").clicked() {
+                            let path = self.autosave_path.clone();
+                            self.load_project_from(&path);
+                        }
+                        if ui.small_button("Ignoră").clicked() {
+                            self.recovery_available = false;
+                        }
+                    });
+                });
+        }
 
         egui::TopBottomPanel::top("transport_bar")
             .frame(
@@ -745,5 +777,71 @@ mod tests {
         let recorded = cmds.lock().unwrap();
         assert_eq!(recorded.len(), 1);
         assert!(matches!(recorded[0], EngineCommand::SetTrackParams(TrackId(1), _)));
+    }
+
+    #[test]
+    fn save_load_and_autosave_clear_dirty_and_limit_worker() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::{Duration, Instant};
+
+        struct PersistenceBridge {
+            saves: Arc<AtomicUsize>,
+            loads: Arc<AtomicUsize>,
+            autosaves: Arc<AtomicUsize>,
+        }
+
+        impl EngineBridge for PersistenceBridge {
+            fn send(&mut self, _cmd: EngineCommand) -> Result<(), String> {
+                Ok(())
+            }
+            fn meters(&mut self) -> MeterSnapshot {
+                MeterSnapshot::default()
+            }
+            fn analysis_input(&mut self, _track: TrackId) -> Result<(u32, Vec<f32>), String> {
+                Err("none".to_owned())
+            }
+            fn save_project(&mut self, _path: &std::path::Path) -> Result<(), String> {
+                self.saves.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn load_project(&mut self, _path: &std::path::Path) -> Result<(), String> {
+                self.loads.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn autosave_project(
+                &mut self,
+                _path: &std::path::Path,
+            ) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
+                self.autosaves.fetch_add(1, Ordering::SeqCst);
+                Ok(std::thread::spawn(|| Ok(())))
+            }
+        }
+
+        let saves = Arc::new(AtomicUsize::new(0));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let autosaves = Arc::new(AtomicUsize::new(0));
+        let mut app = OxideApp::new(Box::new(PersistenceBridge {
+            saves: Arc::clone(&saves),
+            loads: Arc::clone(&loads),
+            autosaves: Arc::clone(&autosaves),
+        }));
+
+        app.send_engine(EngineCommand::SetTempo(132.0), None);
+        assert!(app.project_dirty);
+        app.last_autosave = Instant::now() - Duration::from_secs(65);
+        app.poll_autosave();
+        assert_eq!(autosaves.load(Ordering::SeqCst), 1);
+
+        let p = std::path::PathBuf::from("test.0x");
+        app.save_project_to(&p);
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+        assert!(!app.project_dirty);
+
+        app.load_project_from(&p);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(!app.project_dirty);
     }
 }

@@ -85,30 +85,32 @@ impl OxideApp {
     pub(super) fn render_menu_bar(&mut self, ui: &mut Ui, meters: MeterSnapshot) {
         egui::menu::bar(ui, |ui| {
             ui.menu_button("File", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Project:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.project_path).desired_width(140.0),
+                    );
+                });
                 if ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(format!(
-                            "{} Open Project (.0x) (Ctrl+O)",
-                            egui_phosphor::regular::FOLDER_OPEN
-                        )),
-                    )
-                    .on_disabled_hover_text("Pregătit pentru F0.5 (așteaptă semnătura engine)")
+                    .button(format!(
+                        "{} Open Project (.0x) (Ctrl+O)",
+                        egui_phosphor::regular::FOLDER_OPEN
+                    ))
                     .clicked()
                 {
+                    let path = PathBuf::from(self.project_path.trim());
+                    self.load_project_from(&path);
                     ui.close_menu();
                 }
                 if ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(format!(
-                            "{} Save Project (.0x) (Ctrl+S)",
-                            egui_phosphor::regular::FLOPPY_DISK
-                        )),
-                    )
-                    .on_disabled_hover_text("Pregătit pentru F0.5 (așteaptă semnătura engine)")
+                    .button(format!(
+                        "{} Save Project (.0x) (Ctrl+S)",
+                        egui_phosphor::regular::FLOPPY_DISK
+                    ))
                     .clicked()
                 {
+                    let path = PathBuf::from(self.project_path.trim());
+                    self.save_project_to(&path);
                     ui.close_menu();
                 }
                 ui.separator();

@@ -83,6 +83,34 @@ impl EngineBridge for AudioEngineBridge {
     fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
         Some(self.0.project_snapshot())
     }
+
+    fn save_project(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.0
+            .save_project(path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn load_project(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.0
+            .load_project(path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn autosave_project(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
+        let handle = self
+            .0
+            .autosave_project(path)
+            .map_err(|error| error.to_string())?;
+        Ok(std::thread::spawn(move || {
+            handle
+                .join()
+                .map_err(|_| "Autosave worker panic".to_owned())?
+                .map_err(|error| error.to_string())
+        }))
+    }
 }
 
 fn main() -> eframe::Result<()> {

@@ -62,6 +62,18 @@ pub trait EngineBridge {
     fn project_snapshot(&mut self) -> Option<audio_engine::ProjectSnapshot> {
         None
     }
+    fn save_project(&mut self, _path: &std::path::Path) -> Result<(), String> {
+        Err("Save project indisponibil".to_owned())
+    }
+    fn load_project(&mut self, _path: &std::path::Path) -> Result<(), String> {
+        Err("Load project indisponibil".to_owned())
+    }
+    fn autosave_project(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
+        Err("Autosave indisponibil".to_owned())
+    }
 }
 
 #[derive(Default)]
@@ -336,6 +348,12 @@ pub struct OxideApp {
     pub(super) bpm: f32,
     pub(super) input_monitoring: bool,
     pub(super) export_path: String,
+    pub(super) project_path: String,
+    pub(super) autosave_path: PathBuf,
+    pub(super) project_dirty: bool,
+    pub(super) last_autosave: Instant,
+    pub(super) autosave_worker: Option<std::thread::JoinHandle<Result<(), String>>>,
+    pub(super) recovery_available: bool,
     pub(super) tracks: Vec<TrackView>,
     pub(super) selected_track: usize,
     pub(super) timeline_zoom: f32,
@@ -372,11 +390,19 @@ pub struct OxideApp {
 
 impl OxideApp {
     pub fn new(engine: Box<dyn EngineBridge>) -> Self {
+        let autosave_path = PathBuf::from("0xide-autosave.0x");
+        let recovery_available = autosave_path.exists();
         let mut app = Self {
             engine,
             bpm: 128.0,
             input_monitoring: false,
             export_path: "export_mix.wav".to_owned(),
+            project_path: "project.0x".to_owned(),
+            autosave_path,
+            project_dirty: false,
+            last_autosave: Instant::now(),
+            autosave_worker: None,
+            recovery_available,
             tracks: vec![
                 TrackView::new(1, "Track 1 (Beat)"),
                 TrackView::new(2, "Track 2 (Vocal)"),
@@ -523,14 +549,87 @@ impl OxideApp {
     }
 
     pub(super) fn send_engine(&mut self, cmd: EngineCommand, ok_status: Option<String>) {
+        let mutates = !matches!(
+            cmd,
+            EngineCommand::Play
+                | EngineCommand::Stop
+                | EngineCommand::Seek(_)
+                | EngineCommand::ExportWav(_)
+                | EngineCommand::SetInputMonitoring(_)
+        );
         match self.engine.send(cmd) {
             Ok(()) => {
+                if mutates {
+                    self.project_dirty = true;
+                }
                 if let Some(msg) = ok_status {
                     self.status_line = msg;
                 }
             }
             Err(err) => {
                 self.status_line = format!("Eroare engine: {err}");
+            }
+        }
+    }
+
+    pub(super) fn save_project_to(&mut self, path: &std::path::Path) {
+        match self.engine.save_project(path) {
+            Ok(()) => {
+                self.project_dirty = false;
+                self.last_autosave = Instant::now();
+                self.status_line = format!("Proiect salvat: {}", path.display());
+            }
+            Err(err) => {
+                self.status_line = format!("Eroare salvare proiect: {err}");
+            }
+        }
+    }
+
+    pub(super) fn load_project_from(&mut self, path: &std::path::Path) {
+        match self.engine.load_project(path) {
+            Ok(()) => {
+                self.clip_selection = None;
+                self.open_plugin_windows.clear();
+                self.sync_from_project_snapshot();
+                self.selected_track = 0;
+                self.project_dirty = false;
+                self.recovery_available = false;
+                self.last_autosave = Instant::now();
+                self.status_line = format!("Proiect încărcat: {}", path.display());
+            }
+            Err(err) => {
+                self.status_line = format!("Eroare încărcare proiect: {err}");
+            }
+        }
+    }
+
+    pub(super) fn poll_autosave(&mut self) {
+        if let Some(handle) = self.autosave_worker.take() {
+            if handle.is_finished() {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        self.status_line = format!("Eroare autosave: {err}");
+                    }
+                    Err(_) => {
+                        self.status_line = "Eroare autosave: worker întrerupt".to_owned();
+                    }
+                }
+            } else {
+                self.autosave_worker = Some(handle);
+                return;
+            }
+        }
+
+        if self.project_dirty && self.last_autosave.elapsed().as_secs() >= 60 {
+            self.last_autosave = Instant::now();
+            match self.engine.autosave_project(&self.autosave_path) {
+                Ok(handle) => {
+                    self.autosave_worker = Some(handle);
+                }
+                Err(err) => {
+                    self.status_line = format!("Eroare pornire autosave: {err}");
+                }
             }
         }
     }
