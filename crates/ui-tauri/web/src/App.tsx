@@ -11,12 +11,17 @@ import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { Transport } from "./components/Transport";
 import { useTelemetry } from "./hooks/useTelemetry";
 import {
+  dbToLinear,
   defaultVocalChainParams,
   dismissRecovery,
   fetchProjectSnapshot,
   fetchTrackClips,
+  loadProject,
+  openFileDialog,
   recoveryAvailable,
   restoreRecovery,
+  saveFileDialog,
+  saveProject,
   sendCommand,
   writeRecovery,
   type AuxBus,
@@ -39,7 +44,7 @@ function initialProject(): ProjectSnapshot {
         params: defaultVocalChainParams(),
         order: [0, 1, 2, 3, 4],
         device_enabled: [true, true, true, true, true, true, true],
-        gain: 0,
+        gain: 1,
         reverb_send: 0,
         delay_send: 0,
         enabled: true,
@@ -54,7 +59,7 @@ function initialProject(): ProjectSnapshot {
         params: defaultVocalChainParams(),
         order: [0, 1, 2, 3, 4],
         device_enabled: [true, true, true, true, true, true, true],
-        gain: 0,
+        gain: 1,
         reverb_send: 0.15,
         delay_send: 0.08,
         enabled: true,
@@ -227,9 +232,10 @@ export function App() {
 
   const handleGainDb = useCallback(
     (id: TrackId, db: number) => {
+      const linear = dbToLinear(db);
       setProject((prev) => ({
         ...prev,
-        tracks: prev.tracks.map((t) => (t.id === id ? { ...t, gain: db } : t)),
+        tracks: prev.tracks.map((t) => (t.id === id ? { ...t, gain: linear } : t)),
       }));
       void dispatch({ SetTrackGainDb: [id, db] });
     },
@@ -378,9 +384,41 @@ export function App() {
           else if (action === "add-track") handleAddTrack();
           else if (action === "toggle-bottom")
             setBottomTab((t) => (t === "rack" ? "mixer" : "rack"));
-          else if (action === "export") {
-            void dispatch({ ExportWav: "export.wav" }, false);
-            setStatusMsg("Export WAV trimis către engine");
+          else if (action === "open-project") {
+            void openFileDialog("Open 0xide Project", [
+              { name: "0xide Project", extensions: ["0x"] },
+            ]).then(async (path) => {
+              if (!path) return;
+              try {
+                await loadProject(path);
+                setDirty(false);
+                await syncProject();
+                setStatusMsg(`Proiect încărcat: ${path}`);
+              } catch (e) {
+                setStatusMsg(e instanceof Error ? e.message : String(e));
+              }
+            });
+          } else if (action === "save-project") {
+            void saveFileDialog("Save 0xide Project", "project.0x", [
+              { name: "0xide Project", extensions: ["0x"] },
+            ]).then(async (path) => {
+              if (!path) return;
+              try {
+                await saveProject(path);
+                setDirty(false);
+                setStatusMsg(`Proiect salvat: ${path}`);
+              } catch (e) {
+                setStatusMsg(e instanceof Error ? e.message : String(e));
+              }
+            });
+          } else if (action === "export-wav") {
+            void saveFileDialog("Export WAV", "export.wav", [
+              { name: "WAV Audio", extensions: ["wav"] },
+            ]).then((path) => {
+              if (!path) return;
+              void dispatch({ ExportWav: path }, false);
+              setStatusMsg(`Export WAV trimis: ${path}`);
+            });
           }
         }}
       />
@@ -487,6 +525,9 @@ export function App() {
             onMoveClip={handleMoveClip}
             onSplitClip={(track, clip, at_sec) =>
               void dispatch({ SplitClip: { track, clip, at_sec } })
+            }
+            onTrimClip={(track, startSec, endSec) =>
+              void dispatch({ SetClipTrim: [track, startSec, endSec] })
             }
             onClearClip={(id) => void dispatch({ ClearClip: id })}
           />

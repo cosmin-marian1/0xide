@@ -1,4 +1,10 @@
-import type { AuxBus, MeterSnapshot, TrackId, TrackSnapshot } from "../lib/ipc";
+import {
+  linearToDb,
+  type AuxBus,
+  type MeterSnapshot,
+  type TrackId,
+  type TrackSnapshot,
+} from "../lib/ipc";
 
 interface MixerProps {
   tracks: TrackSnapshot[];
@@ -27,6 +33,7 @@ export function Mixer({
         const tm = meters.tracks.find((m) => m.id === track.id);
         const peak = Math.min(1, Math.max(tm?.peak_l ?? 0, tm?.peak_r ?? 0));
         const selected = track.id === selectedTrackId;
+        const gainDb = linearToDb(track.gain);
 
         return (
           <div
@@ -68,14 +75,16 @@ export function Mixer({
             <div className="flex flex-col gap-1">
               <div className="flex justify-between text-[10px] text-[var(--fg-2)]">
                 <span>Gain</span>
-                <span className="font-mono-num">{track.gain.toFixed(1)} dB</span>
+                <span className="font-mono-num">
+                  {gainDb <= -60 ? "-inf" : `${gainDb.toFixed(1)} dB`}
+                </span>
               </div>
               <input
                 type="range"
                 min={-60}
                 max={12}
                 step={0.5}
-                value={track.gain}
+                value={gainDb}
                 onDoubleClick={() => onGainDb(track.id, 0)}
                 onChange={(e) => onGainDb(track.id, Number(e.target.value))}
                 aria-label={`${track.name} gain`}

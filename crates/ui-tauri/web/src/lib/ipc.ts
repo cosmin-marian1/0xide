@@ -329,6 +329,47 @@ export async function restoreRecovery(): Promise<void> {
   await invoke<void>("restore_recovery");
 }
 
+export function linearToDb(lin: number): number {
+  if (!Number.isFinite(lin) || lin <= 1e-3) return -60;
+  return Math.max(-60, Math.min(12, 20 * Math.log10(lin)));
+}
+
+export function dbToLinear(db: number): number {
+  if (!Number.isFinite(db) || db <= -60) return 0;
+  return Math.pow(10, Math.min(12, db) / 20);
+}
+
+export interface DialogFilter {
+  name: string;
+  extensions: string[];
+}
+
+export async function openFileDialog(
+  title: string,
+  filters: DialogFilter[],
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return window.prompt(title, "project.0x");
+  }
+  const res = await invoke<string | string[] | null>("plugin:dialog|open", {
+    options: { title, multiple: false, directory: false, filters },
+  });
+  return Array.isArray(res) ? (res[0] ?? null) : res;
+}
+
+export async function saveFileDialog(
+  title: string,
+  defaultPath: string,
+  filters: DialogFilter[],
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return window.prompt(title, defaultPath);
+  }
+  return invoke<string | null>("plugin:dialog|save", {
+    options: { title, defaultPath, filters },
+  });
+}
+
 export async function dismissRecovery(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>("dismiss_recovery");
