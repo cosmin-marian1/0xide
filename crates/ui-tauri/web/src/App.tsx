@@ -6,6 +6,7 @@ import { MenuBar, type AppTheme } from "./components/MenuBar";
 import { Mixer } from "./components/Mixer";
 import { Playlist, type PlaylistSelection } from "./components/Playlist";
 import { Rack } from "./components/Rack";
+import { Orbit } from "lucide-react";
 import { SaturnVisualizer } from "./components/SaturnVisualizer";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { Transport } from "./components/Transport";
@@ -116,6 +117,7 @@ export function App() {
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(true);
+  const [saturnOpen, setSaturnOpen] = useState(true);
   const [dirty, setDirty] = useState(false);
   const autosaveInFlightRef = useRef(false);
   const snapshotRequest = useRef(0);
@@ -439,8 +441,13 @@ export function App() {
         shortcut: "Ctrl+B",
         run: () => setBrowserOpen((v) => !v),
       },
+      {
+        id: "toggle-saturn",
+        label: saturnOpen ? "Hide Saturn Visualizer" : "Show Saturn Visualizer",
+        run: () => setSaturnOpen((v) => !v),
+      },
     ],
-    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme, browserOpen],
+    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme, browserOpen, saturnOpen],
   );
 
   useEffect(() => {
@@ -714,7 +721,18 @@ export function App() {
                     onSend={handleSend}
                   />
                 </div>
-                <SaturnVisualizer bpm={project.bpm} />
+                {saturnOpen ? (
+                  <SaturnVisualizer bpm={project.bpm} onClose={() => setSaturnOpen(false)} />
+                ) : (
+                  <button
+                    className="hidden w-8 shrink-0 items-center justify-center border-l border-[var(--edge)] text-[var(--fg-2)] transition-colors hover:text-[var(--fg)] lg:flex"
+                    onClick={() => setSaturnOpen(true)}
+                    title="Show Saturn visualizer"
+                    aria-label="Show Saturn visualizer"
+                  >
+                    <Orbit size={14} />
+                  </button>
+                )}
               </div>
             }
           />

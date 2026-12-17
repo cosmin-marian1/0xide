@@ -31,6 +31,12 @@ describe("saturn ascii engine", () => {
     expect(saturnCoverage(high)).toBeGreaterThan(saturnCoverage(low));
   });
 
+  it("bass-ul extinde inelele mai mult decât energia generală", () => {
+    const calm = renderSaturnGrid(0.7, 0.15, { bass: 0 });
+    const bassy = renderSaturnGrid(0.7, 0.15, { bass: 1 });
+    expect(saturnSpan(bassy)).toBeGreaterThan(saturnSpan(calm));
+  });
+
   it("suportă dimensiuni custom și energie/phase invalide", () => {
     const grid = renderSaturnGrid(Number.NaN, 5, { cols: 40, rows: 18 });
     expect(grid).toHaveLength(18);

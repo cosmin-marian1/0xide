@@ -7,6 +7,8 @@ export interface SaturnOptions {
   rows?: number;
   /** Lățimea unui caracter raportată la înălțimea rândului (monospace ~0.6). */
   charAspect?: number;
+  /** Energie pe bass (0..1) — extinde inelele spre exterior mai agresiv. */
+  bass?: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -26,6 +28,7 @@ export function renderSaturnGrid(
   const rows = options.rows ?? 26;
   const aspect = options.charAspect ?? 0.6;
   const e = clamp(Number.isFinite(energy) ? energy : 0, 0, 1);
+  const bass = clamp(Number.isFinite(options.bass) ? (options.bass as number) : e, 0, 1);
   const ph = Number.isFinite(phase) ? phase : 0;
 
   const radius = 8.0;
@@ -34,7 +37,7 @@ export function renderSaturnGrid(
   const sinT = Math.sin(tilt);
   const squash = 0.36;
   const ringInner = radius * 1.24;
-  const ringOuter = radius * (1.82 + e * 0.3);
+  const ringOuter = radius * (1.72 + e * 0.08 + bass * 0.38);
 
   // direcția de lumină (sus-stânga, spre cameră), normalizată
   const lx = -0.55;
@@ -70,10 +73,10 @@ export function renderSaturnGrid(
         const cassini = Math.abs(t - 0.58) < 0.035 ? 0.34 : 1.0;
         const outerGap = Math.abs(t - 0.9) < 0.018 ? 0.55 : 1.0;
         const spokes = 0.82 + 0.18 * Math.sin(theta * 8.0 + ph * 2.7 + t * 9.0);
-        const ripple = 0.5 + 0.5 * Math.sin(ringR * 1.25 - ph * 3.2 - t * 7.0);
+        const ripple = 0.5 + 0.5 * Math.sin(ringR * 1.3 - ph * 3.4 - t * 7.0);
         let d = bands * cassini * outerGap * spokes * edge;
-        d *= 0.86 + 0.42 * e;
-        d += 0.28 * e * ripple * edge;
+        d *= 0.8 + 0.34 * e + 0.3 * bass;
+        d += 0.24 * e * ripple * edge + 0.22 * bass * ripple * edge;
         ringDensity = clamp(d, 0, 1);
         ringFront = v > 0;
       }

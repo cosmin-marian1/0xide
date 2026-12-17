@@ -1,12 +1,14 @@
+import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { SATURN_RAMP, renderSaturnGrid } from "../engine/saturn";
 import { telemetrySnapshot } from "../hooks/useTelemetry";
 
 interface SaturnVisualizerProps {
   bpm?: number;
+  onClose?: () => void;
 }
 
-export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
+export function SaturnVisualizer({ bpm = 120, onClose }: SaturnVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bpmRef = useRef(bpm);
   bpmRef.current = bpm;
@@ -20,6 +22,7 @@ export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let phase = 0;
     let energy = 0.05;
+    let bassEnergy = 0.02;
     let raf = 0;
     let last = performance.now();
     let lastPaint = 0;
@@ -32,13 +35,24 @@ export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
       const spec = frame.spectrum;
       let specSum = 0;
       let specPeak = 0;
-      for (const v of spec) {
-        if (Number.isFinite(v)) {
-          specSum += v;
-          if (v > specPeak) specPeak = v;
+      let bassSum = 0;
+      let bassPeak = 0;
+      const bassBins = Math.min(spec.length, 20);
+      for (let i = 0; i < spec.length; i++) {
+        const v = spec[i];
+        if (!Number.isFinite(v)) continue;
+        specSum += v;
+        if (v > specPeak) specPeak = v;
+        if (i < bassBins) {
+          bassSum += v;
+          if (v > bassPeak) bassPeak = v;
         }
       }
       const specAvg = spec.length > 0 ? specSum / spec.length : 0;
+      const bassLevel =
+        bassBins > 0
+          ? Math.min(1, Math.max(0, Math.max(bassPeak * 0.9, (bassSum / bassBins) * 1.35)))
+          : 0;
       let trackPeak = 0;
       const trackCount = Math.max(0, Math.min(m.tracks.length, m.track_count));
       for (let i = 0; i < trackCount; i++) {
@@ -57,6 +71,9 @@ export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
         ? Math.min(1, Math.max(0.12, peak * 0.85 + specPeak * 0.35 + specAvg * 0.5))
         : 0.05;
       energy += (target - energy) * Math.min(1, dt * 7);
+      const bassTarget = active ? Math.min(1, Math.max(0.02, bassLevel)) : 0.02;
+      bassEnergy += (bassTarget - bassEnergy) * Math.min(1, dt * 6);
+      bassEnergy = Math.min(1, Math.max(0, bassEnergy));
 
       const moving = active || reduced.matches === false;
       const speed = active
@@ -84,7 +101,7 @@ export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
 
       const cols = 60;
       const rows = 26;
-      const grid = renderSaturnGrid(phase, energy, { cols, rows, charAspect: 0.6 });
+      const grid = renderSaturnGrid(phase, energy, { cols, rows, charAspect: 0.6, bass: bassEnergy });
 
       const fontSize = Math.max(
         4,
@@ -162,6 +179,16 @@ export function SaturnVisualizer({ bpm = 120 }: SaturnVisualizerProps) {
         className="block h-full w-full"
         aria-label="Saturn ASCII visualizer"
       />
+      {onClose && (
+        <button
+          className="daw-btn absolute right-2 top-2 z-10 px-1.5 py-0.5"
+          onClick={onClose}
+          title="Hide Saturn visualizer"
+          aria-label="Hide Saturn visualizer"
+        >
+          <X size={11} />
+        </button>
+      )}
     </div>
   );
 }
