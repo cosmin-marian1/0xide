@@ -261,6 +261,7 @@ export function Playlist({
           {tracks.map((track) => (
             <div
               key={track.id}
+              onClick={() => onSelectTrack(track.id)}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -300,30 +301,30 @@ export function Playlist({
                       setDragClip({ clipId: clip.id, offsetSec: (event.clientX - left) / pxPerSec });
                     }}
                     onDragEnd={() => setDragClip(null)}
-                    className="group absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
+                    className="group absolute top-1.5 h-13 cursor-grab overflow-hidden rounded border border-[var(--edge)] border-t-2 border-t-[var(--acc)] bg-[var(--acc-soft)] text-xs active:cursor-grabbing"
                     style={{
                       left: clip.start_sec * pxPerSec,
                       width: Math.max(44, clip.dur_sec * pxPerSec),
                     }}
                   >
                     <WaveformSvg peaks={peaks} color="var(--acc)" />
-                    {canTrim && (
-                      <button
-                        className="daw-btn relative z-10 shrink-0 px-1 py-0.5 text-[10px] opacity-0 transition-opacity group-hover:opacity-100"
-                        title="Trim început (+0.25s)"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const nextStart = Math.min(endSec - 0.1, clip.start_sec + 0.25);
-                          if (nextStart < endSec) onTrimClip(track.id, nextStart, endSec);
-                        }}
-                      >
-                        [
-                      </button>
-                    )}
-                    <span className="relative z-10 truncate font-medium text-[var(--fg)]">
+                    <span className="pointer-events-none absolute inset-x-1.5 top-1 z-10 truncate font-medium text-[var(--fg)]">
                       {clip.name}
                     </span>
-                    <div className="relative z-10 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="pointer-events-none absolute right-0.5 bottom-0.5 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                      {canTrim && (
+                        <button
+                          className="daw-btn px-1 py-0.5 text-[10px]"
+                          title="Trim început (+0.25s)"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const start = Math.min(0.25, clip.dur_sec - 0.1);
+                            if (start > 0) onTrimClip(track.id, start, clip.dur_sec);
+                          }}
+                        >
+                          [
+                        </button>
+                      )}
                       <button
                         className="daw-btn px-1 py-0.5 text-[10px]"
                         title="Split la playhead"
@@ -344,8 +345,8 @@ export function Playlist({
                           title="Trim final (-0.25s)"
                           onClick={(e) => {
                             e.stopPropagation();
-                            const nextEnd = Math.max(clip.start_sec + 0.1, endSec - 0.25);
-                            if (nextEnd > clip.start_sec) onTrimClip(track.id, clip.start_sec, nextEnd);
+                            const nextEnd = Math.max(0.1, clip.dur_sec - 0.25);
+                            if (nextEnd < clip.dur_sec) onTrimClip(track.id, 0, nextEnd);
                           }}
                         >
                           ]
@@ -387,7 +388,8 @@ export function Playlist({
           />
 
           {!hasAnyClips && tracks.length > 0 && (
-            <div className="absolute left-5 top-44 flex flex-col items-start gap-1.5 text-xs">
+            <div className="absolute left-5 flex flex-col items-start gap-1.5 text-xs"
+              style={{ top: 40 + tracks.length * 64 }}>
               <button type="button" className="daw-btn" data-active="true" onClick={onImport}>
                 Importă audio
               </button>
