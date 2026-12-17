@@ -1,4 +1,4 @@
-import { Check, Sparkles, X } from "lucide-react";
+import { Check, Eye, EyeOff, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { clampVocalParams, diffVocalParams } from "../lib/ai";
 import {
@@ -35,8 +35,20 @@ export function AiPanel({
   onSyncProject,
   onNotify,
 }: AiPanelProps) {
-  const [provider, setProvider] = useState<Provider>("Ollama");
-  const [model, setModel] = useState("llama3.1:8b");
+  const [provider, setProvider] = useState<Provider>(() => {
+    const saved = window.localStorage.getItem("0xide-ai-provider");
+    return saved === "OpenAiCompatible" ? "OpenAiCompatible" : "Ollama";
+  });
+  const [baseUrl, setBaseUrl] = useState(
+    () => window.localStorage.getItem("0xide-ai-base-url") ?? "",
+  );
+  const [apiKey, setApiKey] = useState(
+    () => window.localStorage.getItem("0xide-ai-api-key") ?? "",
+  );
+  const [showKey, setShowKey] = useState(false);
+  const [model, setModel] = useState(
+    () => window.localStorage.getItem("0xide-ai-model") ?? "gpt-4o-mini",
+  );
   const [prompt, setPrompt] = useState("Clean, present vocal with controlled dynamics");
   const [proposal, setProposal] = useState<{
     targetTrackId: TrackId;
@@ -76,8 +88,8 @@ export function AiPanel({
       if (!mixAnalysis) return;
       const res = await runAiMixFull({
         provider,
-        base_url: null,
-        api_key: null,
+        base_url: baseUrl.trim() || null,
+        api_key: apiKey.trim() || null,
         model,
         user_prompt: prompt,
         tracks: entries,
@@ -171,8 +183,8 @@ export function AiPanel({
       const analysis = await analyzeTrack(targetTrackId);
       const res = await runAiMix({
         provider,
-        base_url: null,
-        api_key: null,
+        base_url: baseUrl.trim() || null,
+        api_key: apiKey.trim() || null,
         model,
         user_prompt: prompt,
         current_params: track.params,
@@ -218,22 +230,77 @@ export function AiPanel({
       <div className="grid grid-cols-2 gap-1.5">
         <select
           value={provider}
-          onChange={(e) => setProvider(e.target.value as Provider)}
+          onChange={(e) => {
+            const next = e.target.value as Provider;
+            setProvider(next);
+            window.localStorage.setItem("0xide-ai-provider", next);
+            if (next === "OpenAiCompatible" && model === "llama3.1:8b") {
+              setModel("gpt-4o-mini");
+              window.localStorage.setItem("0xide-ai-model", "gpt-4o-mini");
+            } else if (next === "Ollama" && model === "gpt-4o-mini") {
+              setModel("llama3.1:8b");
+              window.localStorage.setItem("0xide-ai-model", "llama3.1:8b");
+            }
+          }}
           className="daw-input"
-          aria-label="Provider AI"
+          aria-label="AI Provider"
         >
-          <option value="Ollama">Ollama</option>
-          <option value="OpenAiCompatible">OpenAI API</option>
+          <option value="OpenAiCompatible">OpenAI / Compatible</option>
+          <option value="Ollama">Ollama (Local)</option>
         </select>
         <input
           type="text"
           value={model}
-          onChange={(e) => setModel(e.target.value)}
+          onChange={(e) => {
+            setModel(e.target.value);
+            window.localStorage.setItem("0xide-ai-model", e.target.value);
+          }}
           className="daw-input"
-          placeholder="Model"
-          aria-label="Model AI"
+          placeholder="Model (e.g. gpt-4o-mini)"
+          aria-label="AI Model"
         />
       </div>
+
+      <input
+        type="text"
+        value={baseUrl}
+        onChange={(e) => {
+          setBaseUrl(e.target.value);
+          window.localStorage.setItem("0xide-ai-base-url", e.target.value);
+        }}
+        className="daw-input"
+        placeholder={
+          provider === "OpenAiCompatible"
+            ? "Base URL (default: https://api.openai.com/v1)"
+            : "Base URL (default: http://localhost:11434/v1)"
+        }
+        aria-label="API Base URL"
+      />
+
+      {provider === "OpenAiCompatible" && (
+        <div className="daw-input flex items-center gap-1 py-1">
+          <input
+            type={showKey ? "text" : "password"}
+            value={apiKey}
+            onChange={(e) => {
+              setApiKey(e.target.value);
+              window.localStorage.setItem("0xide-ai-api-key", e.target.value);
+            }}
+            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--fg)] outline-none placeholder:text-[var(--fg-muted)]"
+            placeholder="API Key (sk-..., stored locally)"
+            aria-label="API Key"
+          />
+          <button
+            type="button"
+            className="rounded p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+            onClick={() => setShowKey((v) => !v)}
+            title={showKey ? "Hide API key" : "Show API key"}
+            aria-label={showKey ? "Hide API key" : "Show API key"}
+          >
+            {showKey ? <EyeOff size={12} /> : <Eye size={12} />}
+          </button>
+        </div>
+      )}
 
       <textarea
         rows={3}
