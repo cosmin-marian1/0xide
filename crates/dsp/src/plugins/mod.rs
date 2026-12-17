@@ -7,10 +7,12 @@
 
 mod common;
 mod factory;
+pub mod pitch;
 mod rack;
 
 pub use common::{DelayLine, Oversampler2x, SmoothedParam};
 pub use factory::create_plugin;
+pub use pitch::{PitchDetection, PitchDetector};
 pub use rack::{DspPlugin, MockGainPlugin, PluginMeter, PluginRack};
 pub use shared::plugins::{PluginInstanceId, MAX_PLUGIN_INSTANCES, MAX_PLUGIN_PARAMS};
 
