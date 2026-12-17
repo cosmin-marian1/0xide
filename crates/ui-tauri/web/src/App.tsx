@@ -1,0 +1,512 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AiPanel } from "./components/AiPanel";
+import { AsciiCanvas } from "./components/AsciiCanvas";
+import { Browser } from "./components/Browser";
+import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { MenuBar } from "./components/MenuBar";
+import { Mixer } from "./components/Mixer";
+import { Playlist } from "./components/Playlist";
+import { Rack } from "./components/Rack";
+import { ShortcutsHelp } from "./components/ShortcutsHelp";
+import { Transport } from "./components/Transport";
+import { useTelemetry } from "./hooks/useTelemetry";
+import {
+  defaultVocalChainParams,
+  fetchProjectSnapshot,
+  sendCommand,
+  type AuxBus,
+  type ClipId,
+  type EngineCommand,
+  type ProjectSnapshot,
+  type TrackId,
+  type VocalChainParams,
+} from "./lib/ipc";
+
+function initialProject(): ProjectSnapshot {
+  return {
+    bpm: 128,
+    tracks: [
+      {
+        id: 0,
+        name: "Beat",
+        kind: "Audio",
+        clips: [{ id: 1, start_sec: 0, dur_sec: 8, name: "trap_beat_140.wav" }],
+        params: defaultVocalChainParams(),
+        order: [0, 1, 2, 3, 4],
+        device_enabled: [true, true, true, true, true, true, true],
+        gain: 0,
+        reverb_send: 0,
+        delay_send: 0,
+        enabled: true,
+        mute: false,
+        solo: false,
+      },
+      {
+        id: 1,
+        name: "Vocal Lead",
+        kind: "Vocal",
+        clips: [{ id: 2, start_sec: 2, dur_sec: 6, name: "vocal_take_01.wav" }],
+        params: defaultVocalChainParams(),
+        order: [0, 1, 2, 3, 4],
+        device_enabled: [true, true, true, true, true, true, true],
+        gain: 0,
+        reverb_send: 0.15,
+        delay_send: 0.08,
+        enabled: true,
+        mute: false,
+        solo: false,
+      },
+    ],
+  };
+}
+
+export function App() {
+  const { meters, spectrum } = useTelemetry();
+  const [project, setProject] = useState<ProjectSnapshot>(initialProject);
+  const [selectedTrackId, setSelectedTrackId] = useState<TrackId>(1);
+  const [bottomTab, setBottomTab] = useState<"rack" | "mixer">("rack");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [inputMonitoring, setInputMonitoring] = useState(false);
+  const [isAiThinking, setIsAiThinking] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("Ready");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme === "light" ? "light" : "";
+  }, [theme]);
+
+  const syncProject = useCallback(async () => {
+    const snap = await fetchProjectSnapshot();
+    if (snap && snap.tracks.length > 0) {
+      setProject(snap);
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncProject();
+  }, [syncProject]);
+
+  const dispatch = useCallback(
+    async (cmd: EngineCommand, markDirty = true) => {
+      try {
+        await sendCommand(cmd);
+        if (markDirty) setDirty(true);
+        await syncProject();
+      } catch (e) {
+        setStatusMsg(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [syncProject],
+  );
+
+  const selectedTrack = useMemo(
+    () => project.tracks.find((t) => t.id === selectedTrackId) ?? project.tracks[0],
+    [project.tracks, selectedTrackId],
+  );
+
+  const handlePlayToggle = useCallback(() => {
+    void dispatch(meters.is_playing ? "Stop" : "Play", false);
+  }, [dispatch, meters.is_playing]);
+
+  const handleRecordToggle = useCallback(() => {
+    void dispatch(meters.is_recording ? "StopRecord" : "StartRecord", true);
+  }, [dispatch, meters.is_recording]);
+
+  const handleAddTrack = useCallback(() => {
+    const nextId =
+      project.tracks.reduce((max, t) => Math.max(max, t.id), -1) + 1;
+    const name = `Track ${nextId + 1}`;
+    setProject((prev) => ({
+      ...prev,
+      tracks: [
+        ...prev.tracks,
+        {
+          id: nextId,
+          name,
+          kind: "Vocal",
+          clips: [],
+          params: defaultVocalChainParams(),
+          order: [0, 1, 2, 3, 4],
+          device_enabled: [true, true, true, true, true, true, true],
+          gain: 0,
+          reverb_send: 0,
+          delay_send: 0,
+          enabled: true,
+          mute: false,
+          solo: false,
+        },
+      ],
+    }));
+    setSelectedTrackId(nextId);
+    void dispatch({ AddTrack: { id: nextId, name, kind: "Vocal" } });
+  }, [dispatch, project.tracks]);
+
+  const handleRemoveTrack = useCallback(
+    (id: TrackId) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.filter((t) => t.id !== id),
+      }));
+      void dispatch({ RemoveTrack: id });
+    },
+    [dispatch],
+  );
+
+  const handleUpdateParams = useCallback(
+    (trackId: TrackId, params: VocalChainParams) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, params } : t)),
+      }));
+      void dispatch({ SetTrackParams: [trackId, params] });
+    },
+    [dispatch],
+  );
+
+  const handleToggleMute = useCallback(
+    (id: TrackId, mute: boolean) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === id ? { ...t, mute } : t)),
+      }));
+      void dispatch({ SetTrackMute: [id, mute] });
+    },
+    [dispatch],
+  );
+
+  const handleToggleSolo = useCallback(
+    (id: TrackId, solo: boolean) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === id ? { ...t, solo } : t)),
+      }));
+      void dispatch({ SetTrackSolo: [id, solo] });
+    },
+    [dispatch],
+  );
+
+  const handleGainDb = useCallback(
+    (id: TrackId, db: number) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === id ? { ...t, gain: db } : t)),
+      }));
+      void dispatch({ SetTrackGainDb: [id, db] });
+    },
+    [dispatch],
+  );
+
+  const handleSend = useCallback(
+    (id: TrackId, bus: AuxBus, amount: number) => {
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) =>
+          t.id === id
+            ? bus === "Reverb"
+              ? { ...t, reverb_send: amount }
+              : { ...t, delay_send: amount }
+            : t,
+        ),
+      }));
+      void dispatch({ SetTrackSend: [id, bus, amount] });
+    },
+    [dispatch],
+  );
+
+  const handleMoveClip = useCallback(
+    (clipId: ClipId, targetTrackId: TrackId, startSec: number) => {
+      setProject((prev) => {
+        let moving = prev.tracks
+          .flatMap((t) => t.clips)
+          .find((c) => c.id === clipId);
+        if (!moving) return prev;
+        moving = { ...moving, start_sec: startSec };
+        return {
+          ...prev,
+          tracks: prev.tracks.map((t) => {
+            const without = t.clips.filter((c) => c.id !== clipId);
+            return t.id === targetTrackId
+              ? { ...t, clips: [...without, moving!] }
+              : { ...t, clips: without };
+          }),
+        };
+      });
+      void dispatch({
+        MoveClip: { clip: clipId, target_track: targetTrackId, start_sec: startSec },
+      });
+    },
+    [dispatch],
+  );
+
+  const paletteCommands: PaletteCommand[] = useMemo(
+    () => [
+      { id: "play", label: "Play / Stop", shortcut: "Space", run: handlePlayToggle },
+      { id: "rec", label: "Start / Stop Record", shortcut: "R", run: handleRecordToggle },
+      { id: "add-track", label: "Adaugă pistă nouă", run: handleAddTrack },
+      { id: "undo", label: "Undo", shortcut: "Ctrl+Z", run: () => void dispatch("Undo") },
+      { id: "redo", label: "Redo", shortcut: "Ctrl+Shift+Z", run: () => void dispatch("Redo") },
+      {
+        id: "theme",
+        label: `Comută tema (${theme === "dark" ? "Light" : "Dark"})`,
+        run: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+      },
+      {
+        id: "tab-rack",
+        label: "Deschide Rack FX",
+        run: () => setBottomTab("rack"),
+      },
+      {
+        id: "tab-mixer",
+        label: "Deschide Mixer",
+        run: () => setBottomTab("mixer"),
+      },
+    ],
+    [dispatch, handleAddTrack, handlePlayToggle, handleRecordToggle, theme],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT";
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (inInput) return;
+        e.preventDefault();
+        void dispatch(e.shiftKey ? "Redo" : "Undo");
+        return;
+      }
+      if (e.key === "Escape") {
+        if (paletteOpen) setPaletteOpen(false);
+        else if (shortcutsOpen) setShortcutsOpen(false);
+        else void dispatch("Stop", false);
+        return;
+      }
+      if (inInput) return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        handlePlayToggle();
+      } else if (e.key.toLowerCase() === "r") {
+        handleRecordToggle();
+      } else if (e.key.toLowerCase() === "m" && selectedTrack) {
+        handleToggleMute(selectedTrack.id, !selectedTrack.mute);
+      } else if (e.key.toLowerCase() === "s" && selectedTrack) {
+        handleToggleSolo(selectedTrack.id, !selectedTrack.solo);
+      } else if (e.key.toLowerCase() === "b" && selectedTrack) {
+        handleUpdateParams(selectedTrack.id, {
+          ...selectedTrack.params,
+          bypass: !selectedTrack.params.bypass,
+        });
+      } else if (e.key === "Delete" && selectedTrack) {
+        void dispatch({ ClearClip: selectedTrack.id });
+      } else if (e.key === "?") {
+        setShortcutsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    dispatch,
+    handlePlayToggle,
+    handleRecordToggle,
+    handleToggleMute,
+    handleToggleSolo,
+    handleUpdateParams,
+    paletteOpen,
+    selectedTrack,
+    shortcutsOpen,
+  ]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+      <MenuBar
+        theme={theme}
+        dirty={dirty}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onAction={(action) => {
+          if (action === "undo") void dispatch("Undo");
+          else if (action === "add-track") handleAddTrack();
+          else if (action === "toggle-bottom")
+            setBottomTab((t) => (t === "rack" ? "mixer" : "rack"));
+          else if (action === "export") {
+            void dispatch({ ExportWav: "export.wav" }, false);
+            setStatusMsg("Export WAV trimis către engine");
+          }
+        }}
+      />
+
+      <Transport
+        meters={meters}
+        bpm={project.bpm}
+        selectedTrackId={selectedTrack?.id ?? 0}
+        inputMonitoring={inputMonitoring}
+        onPlay={handlePlayToggle}
+        onStop={() => void dispatch("Stop", false)}
+        onRecord={handleRecordToggle}
+        onRecordTrack={(id) => void dispatch({ StartTrackRecord: id })}
+        onToggleMonitor={() => {
+          const next = !inputMonitoring;
+          setInputMonitoring(next);
+          void dispatch({ SetInputMonitoring: next }, false);
+        }}
+        onSeekZero={() => void dispatch({ Seek: 0 }, false)}
+        onSetBpm={(bpm) => {
+          setProject((p) => ({ ...p, bpm }));
+          void dispatch({ SetTempo: bpm });
+        }}
+      />
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Browser
+          selectedTrackId={selectedTrack?.id ?? 0}
+          onLoadClip={(trackId, path) => {
+            void dispatch({ LoadClip: [trackId, path] });
+            setStatusMsg(`Încărcat ${path} pe pista #${trackId}`);
+          }}
+          onLoadBeat={(path) => {
+            void dispatch({ LoadBeat: path });
+            setStatusMsg(`Beat încărcat: ${path}`);
+          }}
+        />
+
+        <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2">
+          <Playlist
+            tracks={project.tracks}
+            bpm={project.bpm}
+            playheadSec={meters.playhead_sec}
+            selectedTrackId={selectedTrack?.id ?? 0}
+            onSelectTrack={setSelectedTrackId}
+            onAddTrack={handleAddTrack}
+            onRemoveTrack={handleRemoveTrack}
+            onToggleTrackEnabled={(id, enabled) => {
+              setProject((prev) => ({
+                ...prev,
+                tracks: prev.tracks.map((t) =>
+                  t.id === id ? { ...t, enabled } : t,
+                ),
+              }));
+              void dispatch({ SetTrackEnabled: [id, enabled] });
+            }}
+            onSeek={(sec) => void dispatch({ Seek: sec }, false)}
+            onLoadClip={(trackId, path) =>
+              void dispatch({ LoadClip: [trackId, path] })
+            }
+            onMoveClip={handleMoveClip}
+            onSplitClip={(track, clip, at_sec) =>
+              void dispatch({ SplitClip: { track, clip, at_sec } })
+            }
+            onClearClip={(id) => void dispatch({ ClearClip: id })}
+          />
+
+          <AsciiCanvas
+            meters={meters}
+            spectrum={spectrum}
+            bpm={project.bpm}
+            isAiThinking={isAiThinking}
+          />
+        </main>
+
+        <AiPanel
+          track={selectedTrack}
+          isThinking={isAiThinking}
+          onThinkingChange={setIsAiThinking}
+          onApplyParams={handleUpdateParams}
+          onNotify={setStatusMsg}
+        />
+      </div>
+
+      {/* Bottom Rack / Mixer */}
+      <section className="glass-panel flex h-48 shrink-0 flex-col border-x-0 border-b-0">
+        <div className="flex h-7 shrink-0 items-center gap-1 border-b border-[var(--edge)] px-2.5">
+          <button
+            className="daw-btn py-0.5 text-[11px]"
+            data-active={bottomTab === "rack"}
+            onClick={() => setBottomTab("rack")}
+          >
+            Chain FX
+          </button>
+          <button
+            className="daw-btn py-0.5 text-[11px]"
+            data-active={bottomTab === "mixer"}
+            onClick={() => setBottomTab("mixer")}
+          >
+            Mixer
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {bottomTab === "rack" ? (
+            <Rack
+              track={selectedTrack}
+              onUpdateParams={handleUpdateParams}
+              onToggleDevice={(id, enabled) => {
+                setProject((prev) => ({
+                  ...prev,
+                  tracks: prev.tracks.map((t) =>
+                    t.id === id ? { ...t, device_enabled: enabled } : t,
+                  ),
+                }));
+                void dispatch({ SetTrackDeviceEnabled: [id, enabled] });
+              }}
+              onReorderDevices={(id, order) => {
+                setProject((prev) => ({
+                  ...prev,
+                  tracks: prev.tracks.map((t) =>
+                    t.id === id ? { ...t, order } : t,
+                  ),
+                }));
+                void dispatch({ SetTrackOrder: [id, order] });
+              }}
+            />
+          ) : (
+            <Mixer
+              tracks={project.tracks}
+              meters={meters}
+              selectedTrackId={selectedTrack?.id ?? 0}
+              onSelectTrack={setSelectedTrackId}
+              onGainDb={handleGainDb}
+              onMute={handleToggleMute}
+              onSolo={handleToggleSolo}
+              onSend={handleSend}
+            />
+          )}
+        </div>
+      </section>
+
+      <footer className="glass-deep flex h-6 shrink-0 items-center justify-between border-x-0 border-b-0 px-3 text-[11px] text-[var(--fg-2)]">
+        <div className="flex items-center gap-3">
+          <span>{statusMsg}</span>
+          {meters.recording_truncated && (
+            <span className="text-[var(--warn)]">⚠ recording-truncated</span>
+          )}
+        </div>
+        <div className="font-mono-num flex items-center gap-3">
+          <span>Space Play</span>
+          <span>⌘K Commands</span>
+          <span>? Shortcuts</span>
+        </div>
+      </footer>
+
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        onClose={() => setPaletteOpen(false)}
+      />
+      <ShortcutsHelp
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,267 @@
+import { Plus, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { useState } from "react";
+import type { ClipId, TrackId, TrackSnapshot } from "../lib/ipc";
+
+type SnapMode = "off" | "1/16" | "1/8" | "beat" | "bar";
+
+interface PlaylistProps {
+  tracks: TrackSnapshot[];
+  bpm: number;
+  playheadSec: number;
+  selectedTrackId: TrackId;
+  onSelectTrack: (id: TrackId) => void;
+  onAddTrack: () => void;
+  onRemoveTrack: (id: TrackId) => void;
+  onToggleTrackEnabled: (id: TrackId, enabled: boolean) => void;
+  onSeek: (sec: number) => void;
+  onLoadClip: (trackId: TrackId, path: string) => void;
+  onMoveClip: (clipId: ClipId, targetTrackId: TrackId, startSec: number) => void;
+  onSplitClip: (trackId: TrackId, clipId: ClipId, atSec: number) => void;
+  onClearClip: (trackId: TrackId) => void;
+}
+
+function snapSeconds(sec: number, bpm: number, mode: SnapMode): number {
+  if (mode === "off") return Math.max(0, sec);
+  const beatSec = 60 / Math.max(40, bpm);
+  const step =
+    mode === "bar"
+      ? beatSec * 4
+      : mode === "beat"
+        ? beatSec
+        : mode === "1/8"
+          ? beatSec / 2
+          : beatSec / 4;
+  return Math.max(0, Math.round(sec / step) * step);
+}
+
+export function Playlist({
+  tracks,
+  bpm,
+  playheadSec,
+  selectedTrackId,
+  onSelectTrack,
+  onAddTrack,
+  onRemoveTrack,
+  onToggleTrackEnabled,
+  onSeek,
+  onLoadClip,
+  onMoveClip,
+  onSplitClip,
+  onClearClip,
+}: PlaylistProps) {
+  const [pxPerSec, setPxPerSec] = useState(56);
+  const [snap, setSnap] = useState<SnapMode>("beat");
+  const [dragClip, setDragClip] = useState<{ clipId: ClipId; trackId: TrackId } | null>(null);
+
+  const totalSecs = 32;
+  const timelineWidth = totalSecs * pxPerSec;
+  const beatSec = 60 / Math.max(40, bpm);
+  const barCount = Math.ceil(totalSecs / (beatSec * 4));
+
+  return (
+    <section className="glass-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--edge)] px-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-[var(--fg)]">Playlist</span>
+          <button className="daw-btn py-0.5" onClick={onAddTrack} title="Adaugă pistă">
+            <Plus size={12} />
+            Track
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1 text-[11px] text-[var(--fg-2)]">
+            Snap
+            <select
+              value={snap}
+              onChange={(e) => setSnap(e.target.value as SnapMode)}
+              className="daw-input py-0.5 text-[11px]"
+              aria-label="Snap grid"
+            >
+              <option value="off">Off</option>
+              <option value="1/16">1/16</option>
+              <option value="1/8">1/8</option>
+              <option value="beat">Beat</option>
+              <option value="bar">Bar</option>
+            </select>
+          </label>
+          <button
+            className="daw-btn px-1.5 py-0.5"
+            onClick={() => setPxPerSec((z) => Math.max(24, z - 12))}
+            title="Zoom out"
+          >
+            <ZoomOut size={12} />
+          </button>
+          <button
+            className="daw-btn px-1.5 py-0.5"
+            onClick={() => setPxPerSec((z) => Math.min(180, z + 12))}
+            title="Zoom in"
+          >
+            <ZoomIn size={12} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="flex min-h-0 flex-1 overflow-auto"
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            setPxPerSec((z) => Math.max(24, Math.min(180, z + (e.deltaY < 0 ? 10 : -10))));
+          }
+        }}
+      >
+        {/* Track headers */}
+        <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col border-r border-[var(--edge)] bg-[var(--glass)]">
+          <div className="h-6 border-b border-[var(--edge)] px-2 text-[10px] leading-6 text-[var(--fg-2)]">
+            Tracks ({tracks.length})
+          </div>
+          {tracks.map((track) => {
+            const selected = track.id === selectedTrackId;
+            return (
+              <div
+                key={track.id}
+                onClick={() => onSelectTrack(track.id)}
+                className={`flex h-16 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs ${
+                  selected ? "bg-[var(--acc-soft)]" : ""
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-medium text-[var(--fg)]">
+                    {track.name}
+                  </span>
+                  <span className="font-mono-num text-[10px] text-[var(--fg-2)]">
+                    #{track.id}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1">
+                  <button
+                    className="daw-btn px-1.5 py-0 text-[10px]"
+                    data-active={track.enabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleTrackEnabled(track.id, !track.enabled);
+                    }}
+                  >
+                    {track.enabled ? "ON" : "OFF"}
+                  </button>
+                  <div className="flex gap-1">
+                    <button
+                      className="daw-btn px-1 py-0 text-[10px]"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearClip(track.id);
+                      }}
+                      title="Curăță clip"
+                    >
+                      Clr
+                    </button>
+                    {tracks.length > 1 && (
+                      <button
+                        className="daw-btn px-1 py-0 text-[10px]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveTrack(track.id);
+                        }}
+                        title="Șterge pistă"
+                      >
+                        <Trash2 size={10} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Timeline lanes */}
+        <div className="relative" style={{ width: timelineWidth }}>
+          {/* Ruler */}
+          <div
+            className="relative h-6 cursor-pointer border-b border-[var(--edge)] bg-[var(--glass-deep)]"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const rawSec = (e.clientX - rect.left) / pxPerSec;
+              onSeek(snapSeconds(rawSec, bpm, snap));
+            }}
+          >
+            {Array.from({ length: barCount }, (_, i) => (
+              <div
+                key={i}
+                className="font-mono-num absolute top-0 h-full border-l border-[var(--edge)] pl-1 text-[10px] leading-6 text-[var(--fg-2)]"
+                style={{ left: i * beatSec * 4 * pxPerSec }}
+              >
+                {i + 1}
+              </div>
+            ))}
+          </div>
+
+          {/* Track lanes */}
+          {tracks.map((track) => (
+            <div
+              key={track.id}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const audioPath = e.dataTransfer.getData("text/0xide-audio-path");
+                if (audioPath) {
+                  onLoadClip(track.id, audioPath);
+                  return;
+                }
+                if (dragClip) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const startSec = snapSeconds(
+                    (e.clientX - rect.left) / pxPerSec,
+                    bpm,
+                    snap,
+                  );
+                  onMoveClip(dragClip.clipId, track.id, startSec);
+                  setDragClip(null);
+                }
+              }}
+              className="relative h-16 border-b border-[var(--edge)]"
+            >
+              {track.clips.map((clip) => (
+                <div
+                  key={clip.id}
+                  draggable
+                  onDragStart={() => setDragClip({ clipId: clip.id, trackId: track.id })}
+                  onDragEnd={() => setDragClip(null)}
+                  className="glass-deep absolute top-1.5 flex h-13 cursor-grab items-center justify-between gap-1 overflow-hidden rounded border-[var(--acc)] bg-[var(--acc-soft)] px-2 text-xs active:cursor-grabbing"
+                  style={{
+                    left: clip.start_sec * pxPerSec,
+                    width: Math.max(44, clip.dur_sec * pxPerSec),
+                  }}
+                >
+                  <span className="truncate font-medium text-[var(--fg)]">{clip.name}</span>
+                  <button
+                    className="daw-btn shrink-0 px-1 py-0.5 text-[10px]"
+                    title="Split la playhead"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const splitAt =
+                        playheadSec > clip.start_sec &&
+                        playheadSec < clip.start_sec + clip.dur_sec
+                          ? playheadSec
+                          : clip.start_sec + clip.dur_sec / 2;
+                      onSplitClip(track.id, clip.id, splitAt);
+                    }}
+                  >
+                    <Scissors size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ))}
+
+          {/* Playhead */}
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-[var(--acc)]"
+            style={{ left: playheadSec * pxPerSec }}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
