@@ -230,8 +230,10 @@ export function Playlist({
               <div
                 key={track.id}
                 onClick={() => onSelectTrack(track.id)}
-                className={`flex h-16 shrink-0 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs ${
-                  selected ? "bg-[var(--acc-soft)]" : ""
+                className={`flex h-16 shrink-0 cursor-pointer flex-col justify-between border-b border-[var(--edge)] px-2 py-1.5 text-xs transition-colors ${
+                  selected
+                    ? "border-l-2 border-l-[var(--acc)] bg-[var(--track-selected)]"
+                    : "hover:bg-[var(--glass-hover)]"
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -349,7 +351,9 @@ export function Playlist({
                   setDragClip(null);
                 }
               }}
-              className="relative h-16 border-b border-[var(--edge)]"
+              className={`relative h-16 border-b border-[var(--edge)] transition-colors ${
+                track.id === selectedTrackId ? "bg-[var(--track-selected-lane)]" : ""
+              }`}
             >
               {track.clips.map((clip) => {
                 const peaks = clipPeaksByKey[`${track.id}:${clip.id}`] ?? [];

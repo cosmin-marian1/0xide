@@ -3,22 +3,29 @@
 :root {
   color-scheme: dark;
   --bg: #0b0910;
-  --glass: rgba(20, 16, 31, 0.92);
-  --glass-deep: rgba(13, 10, 21, 0.95);
-  --glass-hover: rgba(34, 28, 52, 0.92);
-  --edge: rgba(148, 128, 198, 0.22);
-  --lens-rim: rgba(201, 167, 255, 0.18);
+  --bg-mesh: radial-gradient(900px 520px at 14% 8%, rgba(139, 92, 246, 0.16), transparent 60%),
+    radial-gradient(760px 480px at 86% 18%, rgba(201, 167, 255, 0.11), transparent 58%),
+    radial-gradient(680px 420px at 52% 96%, rgba(109, 40, 217, 0.14), transparent 62%),
+    #0b0910;
+  --glass: rgba(24, 19, 34, 0.56);
+  --glass-deep: rgba(15, 11, 24, 0.68);
+  --glass-hover: rgba(42, 33, 62, 0.72);
+  --edge: rgba(230, 215, 255, 0.16);
+  --lens-rim: rgba(255, 255, 255, 0.22);
+  --sh: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 24px 48px -28px rgba(0, 0, 0, 0.75);
   --acc: #c9a7ff;
-  --acc-soft: rgba(201, 167, 255, 0.14);
+  --acc-soft: rgba(201, 167, 255, 0.16);
   --acc-strong: #b488ff;
-  --fg: #f5f3fa;
+  --track-selected: rgba(201, 167, 255, 0.20);
+  --track-selected-lane: rgba(201, 167, 255, 0.09);
+  --fg: #f4f1fa;
   --fg-2: #b4acc8;
   --fg-muted: #7f7696;
   --positive: #34d399;
   --warn: #fbbf24;
   --negative: #fb7185;
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
   --anim: 140ms cubic-bezier(0.2, 0, 0, 1);
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -27,14 +34,20 @@
 [data-theme="light"] {
   color-scheme: light;
   --bg: #f4f1f9;
-  --glass: rgba(255, 255, 255, 0.84);
-  --glass-deep: rgba(244, 240, 252, 0.72);
-  --glass-hover: rgba(235, 228, 250, 0.92);
-  --edge: rgba(109, 40, 217, 0.18);
-  --lens-rim: rgba(109, 40, 217, 0.14);
+  --bg-mesh: radial-gradient(900px 520px at 14% 8%, rgba(124, 58, 237, 0.12), transparent 60%),
+    radial-gradient(760px 480px at 86% 18%, rgba(167, 139, 250, 0.14), transparent 58%),
+    #f4f1f9;
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-deep: rgba(255, 255, 255, 0.52);
+  --glass-hover: rgba(237, 229, 254, 0.86);
+  --edge: rgba(60, 30, 120, 0.20);
+  --lens-rim: rgba(255, 255, 255, 0.92);
+  --sh: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 18px 36px -24px rgba(60, 30, 120, 0.22);
   --acc: #6d28d9;
-  --acc-soft: rgba(109, 40, 217, 0.12);
+  --acc-soft: rgba(109, 40, 217, 0.13);
   --acc-strong: #5b21b6;
+  --track-selected: rgba(109, 40, 217, 0.15);
+  --track-selected-lane: rgba(109, 40, 217, 0.07);
   --fg: #181124;
   --fg-2: #524a64;
   --fg-muted: #726a86;
@@ -55,7 +68,7 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background: var(--bg);
+  background: var(--bg-mesh);
   color: var(--fg);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -69,16 +82,19 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Liquid Glass surface: clean surface tint + hairline rim + top specular (no WebKitGTK blur lag) */
+/* Liquid Glass surface (Lilac Glass from saas-ui-system): translucent lens + specular rim */
 .glass-panel {
   background: var(--glass);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
   border: 1px solid var(--edge);
-  box-shadow: inset 0 1px 0 0 var(--lens-rim);
+  box-shadow: var(--sh), inset 0 1px 0 0 var(--lens-rim);
 }
 
 .glass-deep {
   background: var(--glass-deep);
   border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
 }
 
 .daw-btn {
