@@ -228,14 +228,20 @@ pub async fn open_plugin_window(
         "window.__OXIDE_PLUGIN__ = {{ device: {device}, track: {} }};",
         track.0
     );
+    let (width, height) = match device {
+        2 => (660.0, 380.0),
+        4 => (540.0, 230.0),
+        3 | 5 => (480.0, 220.0),
+        _ => (420.0, 190.0),
+    };
     tauri::WebviewWindowBuilder::new(
         &app,
         label,
         tauri::WebviewUrl::App("index.html".into()),
     )
     .title(title)
-    .inner_size(920.0, 620.0)
-    .min_inner_size(640.0, 420.0)
+    .inner_size(width, height)
+    .min_inner_size(380.0, 180.0)
     .resizable(true)
     .initialization_script(&script)
     .build()

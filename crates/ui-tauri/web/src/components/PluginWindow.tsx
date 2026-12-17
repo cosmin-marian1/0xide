@@ -181,8 +181,8 @@ export function PluginWindow() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col gap-2 overflow-hidden bg-[var(--bg)] p-3 text-xs text-[var(--fg)]">
-      <header className="glass-deep flex shrink-0 items-center gap-2 rounded border border-[var(--edge)] px-2.5 py-2">
+    <div className="flex h-screen w-screen flex-col gap-1.5 overflow-hidden bg-[var(--bg)] p-2.5 text-xs text-[var(--fg)]">
+      <header className="glass-deep flex shrink-0 items-center gap-2 rounded border border-[var(--edge)] px-2 py-1.5">
         <span className="font-semibold text-[var(--fg)]">{meta.name}</span>
         <span className="text-[11px] text-[var(--fg-muted)]">{meta.subtitle}</span>
         <span className="font-mono-num text-[10px] text-[var(--fg-2)]">

@@ -251,10 +251,18 @@ export async function openPluginWindow(
   title: string,
 ): Promise<void> {
   if (!isTauriRuntime()) {
+    const [width, height] =
+      device === 2
+        ? [660, 380]
+        : device === 4
+          ? [540, 230]
+          : device === 3 || device === 5
+            ? [480, 220]
+            : [420, 190];
     window.open(
       `/?plugin=${device}&track=${track}`,
       `plugin-${track}-${device}`,
-      "popup=yes,width=920,height=620",
+      `popup=yes,width=${width},height=${height}`,
     );
     return;
   }

@@ -33,7 +33,7 @@ function ParamSlider({
   onChange,
 }: ParamSliderProps) {
   return (
-    <label className="glass-deep flex flex-col gap-1.5 rounded p-2.5 text-xs">
+    <label className="glass-deep flex flex-col gap-1 rounded p-2 text-[11px]">
       <div className="flex items-center justify-between">
         <span className="text-[var(--fg-2)]">{label}</span>
         <span className="font-mono-num font-medium text-[var(--fg)]">{display}</span>
@@ -66,7 +66,7 @@ function LogFreqSlider({ label, value, min, max, defaultValue, onChange }: LogFr
   const ratio = Math.log(max / min);
   const pos = ratio > 0 ? Math.log(Math.max(min, Math.min(max, value)) / min) / ratio : 0;
   return (
-    <label className="glass-deep flex flex-col gap-1.5 rounded p-2.5 text-xs">
+    <label className="glass-deep flex flex-col gap-1 rounded p-2 text-[11px]">
       <div className="flex items-center justify-between">
         <span className="text-[var(--fg-2)]">{label}</span>
         <span className="font-mono-num font-medium text-[var(--fg)]">{formatHz(value)}</span>
@@ -117,7 +117,7 @@ export function PluginEditor({
   switch (deviceId) {
     case 0:
       return (
-        <div className="grid grid-cols-1 gap-2">
+        <div className="grid grid-cols-1 gap-1.5">
           <LogFreqSlider
             label="Cutoff Frequency"
             value={p.hpf_hz}
@@ -133,7 +133,7 @@ export function PluginEditor({
       );
     case 1:
       return (
-        <div className="grid grid-cols-1 gap-2">
+        <div className="grid grid-cols-1 gap-1.5">
           <ParamSlider
             label="Threshold"
             value={p.gate_thresh_db}
@@ -150,7 +150,7 @@ export function PluginEditor({
       const band = p.eq_bands[selectedBand] ?? p.eq_bands[0];
       const enabled = track.device_enabled[2] ?? true;
       return (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <div
             className="w-full overflow-hidden rounded border border-[var(--edge)]"
             style={{ aspectRatio: "576 / 148" }}
@@ -161,7 +161,7 @@ export function PluginEditor({
               onChangeParams={onChangeParams}
             />
           </div>
-          <div className="grid grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-6 gap-1">
             {p.eq_bands.map((b, i) => (
               <button
                 key={i}
@@ -191,7 +191,7 @@ export function PluginEditor({
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
             <LogFreqSlider
               label={`B${selectedBand + 1} Frequency`}
               value={band.freq_hz}
@@ -234,7 +234,7 @@ export function PluginEditor({
     }
     case 3:
       return (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-1.5">
           <LogFreqSlider
             label="Center Frequency"
             value={p.deess_freq_hz}
@@ -257,7 +257,7 @@ export function PluginEditor({
       );
     case 4:
       return (
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-1.5">
           <ParamSlider
             label="Threshold"
             value={p.comp_thresh_db}
@@ -312,7 +312,7 @@ export function PluginEditor({
       );
     case 5:
       return (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-1.5">
           <ParamSlider
             label="Drive"
             value={p.sat_drive}
@@ -337,7 +337,7 @@ export function PluginEditor({
       );
     default:
       return (
-        <div className="grid grid-cols-1 gap-2">
+        <div className="grid grid-cols-1 gap-1.5">
           <ParamSlider
             label="Ceiling"
             value={p.limiter_ceiling_db}
