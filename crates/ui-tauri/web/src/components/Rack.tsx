@@ -4,8 +4,6 @@ import { EqSpectrum } from "./EqSpectrum";
 
 interface RackProps {
   track: TrackSnapshot | undefined;
-  spectrum: readonly number[];
-  sampleRate: number;
   onUpdateParams: (trackId: TrackId, params: VocalChainParams) => void;
   onToggleDevice: (trackId: TrackId, enabled: boolean[]) => void;
   onReorderDevices: (trackId: TrackId, order: number[]) => void;
@@ -15,8 +13,6 @@ const DEVICE_NAMES = ["HPF", "Gate", "EQ", "De-Ess", "Comp", "Sat", "Limiter"];
 
 export function Rack({
   track,
-  spectrum,
-  sampleRate,
   onUpdateParams,
   onToggleDevice,
   onReorderDevices,
@@ -142,8 +138,6 @@ export function Rack({
               key={track.id}
               params={p}
               eqEnabled={track.device_enabled[2] ?? true}
-              spectrum={spectrum}
-              sampleRate={sampleRate}
               onChangeParams={(next) => onUpdateParams(track.id, next)}
             />
           </div>

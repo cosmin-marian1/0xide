@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTelemetry } from "../hooks/useTelemetry";
 import { fetchEqResponse, type EqResponseCurve, type EqBand, type VocalChainParams } from "../lib/ipc";
 
 interface EqSpectrumProps {
   params: VocalChainParams;
   eqEnabled: boolean;
-  spectrum: readonly number[];
-  sampleRate: number;
   onChangeParams: (next: VocalChainParams) => void;
 }
 
@@ -24,7 +23,8 @@ function gainY(db: number): number {
   return (18 - gain) / 36 * HEIGHT;
 }
 
-export function EqSpectrum({ params, eqEnabled, spectrum, sampleRate, onChangeParams }: EqSpectrumProps) {
+export function EqSpectrum({ params, eqEnabled, onChangeParams }: EqSpectrumProps) {
+  const { spectrum, sample_rate } = useTelemetry();
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ index: number; pointer: number; draft?: VocalChainParams } | null>(null);
   const [draft, setDraft] = useState<VocalChainParams | null>(null);
@@ -37,12 +37,12 @@ export function EqSpectrum({ params, eqEnabled, spectrum, sampleRate, onChangePa
       .then((response) => { if (active) setCurve(response); })
       .catch(() => { if (active) setCurve(null); });
     return () => { active = false; };
-  }, [visibleParams, eqEnabled, sampleRate]);
+  }, [visibleParams, eqEnabled, sample_rate]);
 
-  const updateBand = (index: number, patch: Partial<EqBand>): VocalChainParams => ({
+  const updateBand = useCallback((index: number, patch: Partial<EqBand>): VocalChainParams => ({
     ...visibleParams,
     eq_bands: visibleParams.eq_bands.map((band, i) => i === index ? { ...band, ...patch } : band),
-  });
+  }), [visibleParams]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -58,7 +58,7 @@ export function EqSpectrum({ params, eqEnabled, spectrum, sampleRate, onChangePa
     };
     svg.addEventListener("wheel", changeQ, { passive: false });
     return () => svg.removeEventListener("wheel", changeQ);
-  });
+  }, [visibleParams, onChangeParams, updateBand]);
 
   const finishDrag = (pointer: number, commit: boolean) => {
     if (drag.current?.pointer !== pointer) return;
@@ -101,6 +101,8 @@ export function EqSpectrum({ params, eqEnabled, spectrum, sampleRate, onChangePa
         onPointerCancel={(event) => finishDrag(event.pointerId, false)}
         onLostPointerCapture={(event) => finishDrag(event.pointerId, false)}
       >
+        <text x={3} y={-2} fill="var(--positive)" fontSize="7.5">Spectru master</text>
+        <text x={WIDTH - 3} y={-2} textAnchor="end" fill="var(--acc)" fontSize="7.5">EQ pistă</text>
         {FREQ_TICKS.map((frequency) => {
           const x = frequencyX(frequency);
           return (
