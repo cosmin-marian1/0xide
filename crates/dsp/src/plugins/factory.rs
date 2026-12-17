@@ -5,16 +5,22 @@
 //! integration can be developed and tested independently.
 
 use shared::plugins::{
-    clamp_params, default_params, descriptor, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
-    PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS, PLUGIN_KIND_DENSITY2,
-    PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_SPIRAL2,
-    PLUGIN_KIND_TOTAPE6, PLUGIN_KIND_TUBE2, PLUGIN_KIND_VARIMU,
+    clamp_params, default_params, descriptor, PLUGIN_KIND_ADT, PLUGIN_KIND_AIR3,
+    PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2, PLUGIN_KIND_CHORUSENSEMBLE,
+    PLUGIN_KIND_COMPRESATURATOR, PLUGIN_KIND_DEBESS, PLUGIN_KIND_DENSITY2, PLUGIN_KIND_EXCITER,
+    PLUGIN_KIND_KPLATE140, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE,
+    PLUGIN_KIND_SPIRAL2, PLUGIN_KIND_TAPEDELAY2, PLUGIN_KIND_TOTAPE6, PLUGIN_KIND_TUBE2,
+    PLUGIN_KIND_VARIMU, PLUGIN_KIND_VERBITY2,
 };
 
 use super::dynamics::{
     ButterComp2Plugin, CompresaturatorPlugin, DeBessPlugin, Pressure5Plugin, VariMuPlugin,
 };
 use super::tonal::BaxandallPlugin;
+use super::spatial::{
+    AdtPlugin, ChorusEnsemblePlugin, KPlate140Plugin, TapeDelay2Plugin, Verbity2Plugin,
+};
+use super::tone::{Air3Plugin, ExciterPlugin};
 
 use super::pitch::PitchCorrectPlugin;
 use super::saturation::{
@@ -88,6 +94,13 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_VARIMU => Box::new(VariMuPlugin::new(48_000.0)),
         PLUGIN_KIND_BAXANDALL => Box::new(BaxandallPlugin::new(48_000.0)),
         PLUGIN_KIND_BUTTERCOMP2 => Box::new(ButterComp2Plugin::new(48_000.0)),
+        PLUGIN_KIND_AIR3 => Box::new(Air3Plugin::new(48_000.0)),
+        PLUGIN_KIND_EXCITER => Box::new(ExciterPlugin::new(48_000.0)),
+        PLUGIN_KIND_KPLATE140 => Box::new(KPlate140Plugin::new(48_000.0)),
+        PLUGIN_KIND_VERBITY2 => Box::new(Verbity2Plugin::new(48_000.0)),
+        PLUGIN_KIND_TAPEDELAY2 => Box::new(TapeDelay2Plugin::new(48_000.0)),
+        PLUGIN_KIND_CHORUSENSEMBLE => Box::new(ChorusEnsemblePlugin::new(48_000.0)),
+        PLUGIN_KIND_ADT => Box::new(AdtPlugin::new(48_000.0)),
         PLUGIN_KIND_PURESTDRIVE => Box::new(PurestDrivePlugin::new()),
         PLUGIN_KIND_DEBESS => Box::new(DeBessPlugin::new()),
         PLUGIN_KIND_COMPRESATURATOR => Box::new(CompresaturatorPlugin::new()),
