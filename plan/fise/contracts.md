@@ -122,7 +122,7 @@ pub enum Provider {
 - `ai-mixer::AiMixer::validate_chat_actions` validează/clamp-ează fiecare acțiune înainte de a ajunge în engine (track/clip existent, BPM 40..240, gain -60..12 dB, sends 0..1, parametrii chain/EQ în limitele din `VocalChainParams::clamped`, ordine permutare 0..4, 7 flag-uri device, intervale clip finite). Acțiunile invalide sunt raportate în `rejected`, nu aplicate.
 - UI-ul (`crates/ui-tauri/web/src/lib/aiChat.ts`) transformă acțiunile în `EngineCommand`-uri și le trimite în `BeginUndoGroup`/`EndUndoGroup` (un singur pas de undo); `AddTrack` primește următorul ID liber. Istoricul chatului și starea panoului se păstrează în `localStorage` (`0xide-ai-chat-v1`, `0xide-ai-open`).
 - `suggest_mix` apelează acum efectiv modelul (fallback determinist doar fără cheie API pentru `OpenAiCompatible`); erorile HTTP/JSON sunt întoarse către UI, nu ascunse.
-## 5. Plugin Rack dinamic (P0.1)
+## 6. Plugin Rack dinamic (P0.1)
 
 ```rust
 pub const MAX_PLUGIN_INSTANCES: usize = 16;
