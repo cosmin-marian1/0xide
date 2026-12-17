@@ -612,6 +612,8 @@ export function App() {
           {bottomTab === "rack" ? (
             <Rack
               track={selectedTrack}
+              tracks={project.tracks}
+              onSelectTrack={setSelectedTrackId}
               onUpdateParams={handleUpdateParams}
               onToggleDevice={(id, enabled) => {
                 setProject((prev) => ({
