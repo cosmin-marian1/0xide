@@ -285,6 +285,27 @@ export function Playlist({
 
   const selectionDuration =
     selection ? Math.max(0, selection.endSec - selection.startSec) : 0;
+  const selectedTrack =
+    tracks.find((track) => track.id === selectedTrackId) ?? tracks[0];
+  const selForSelected =
+    selection && selectedTrack && selection.trackId === selectedTrack.id
+      ? selection
+      : null;
+  const hasSelectedSel =
+    !!selForSelected && selForSelected.endSec - selForSelected.startSec > 0.02;
+  const clipAtTime = (track: TrackSnapshot | undefined, sec: number) =>
+    track?.clips.find(
+      (clip) => sec > clip.start_sec + 0.02 && sec < clip.start_sec + clip.dur_sec - 0.02,
+    );
+  const playheadClipSelected = clipAtTime(selectedTrack, playheadSec);
+  const selectionClipSelected = selForSelected
+    ? clipAtTime(selectedTrack, selForSelected.startSec)
+    : undefined;
+  const splitPointSelected = playheadClipSelected
+    ? playheadSec
+    : selectionClipSelected && selForSelected
+      ? selForSelected.startSec
+      : null;
 
   return (
     <section className="glass-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-md">
@@ -295,6 +316,57 @@ export function Playlist({
             <Plus size={12} />
             Track
           </button>
+          {selectedTrack && (
+            <div className="flex items-center gap-0.5">
+              <button
+                className="daw-btn px-2 py-0.5 text-[11px]"
+                disabled={!hasSelectedSel || !selectedTrack}
+                onClick={() => {
+                  if (selForSelected && selectedTrack) {
+                    onDeleteRange(selectedTrack.id, selForSelected.startSec, selForSelected.endSec);
+                    onSelectionChange(null);
+                  }
+                }}
+                title="Cut: taie intervalul selectat din clipul pistei selectate"
+                aria-label="Cut selecție"
+              >
+                <Scissors size={11} />
+                Cut
+              </button>
+              <button
+                className="daw-btn px-2 py-0.5 text-[11px]"
+                disabled={splitPointSelected === null}
+                onClick={() => {
+                  if (splitPointSelected === null || !selectedTrack) return;
+                  const clip = clipAtTime(selectedTrack, splitPointSelected);
+                  if (clip) onSplitClip(selectedTrack.id, clip.id, splitPointSelected);
+                }}
+                title="Split: împarte clipul la playhead (sau la începutul selecției)"
+                aria-label="Split clip"
+              >
+                <SplitSquareHorizontal size={11} />
+                Split
+              </button>
+              <button
+                className="daw-btn px-2 py-0.5 text-[11px]"
+                disabled={!selectedTrack || (selectedTrack.clips.length === 0 && !hasSelectedSel)}
+                onClick={() => {
+                  if (!selectedTrack) return;
+                  if (hasSelectedSel && selForSelected) {
+                    onDeleteRange(selectedTrack.id, selForSelected.startSec, selForSelected.endSec);
+                    onSelectionChange(null);
+                  } else {
+                    onClearClip(selectedTrack.id);
+                  }
+                }}
+                title="Delete: șterge selecția sau clipul pistei selectate"
+                aria-label="Delete selecție sau clip"
+              >
+                <Trash2 size={11} />
+                Delete
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -379,20 +451,6 @@ export function Playlist({
           </div>
           {tracks.map((track) => {
             const selected = track.id === selectedTrackId;
-            const selForTrack =
-              selection && selection.trackId === track.id ? selection : null;
-            const hasSel = !!selForTrack && selForTrack.endSec - selForTrack.startSec > 0.02;
-            const clipAt = (sec: number) =>
-              track.clips.find(
-                (clip) => sec > clip.start_sec + 0.02 && sec < clip.start_sec + clip.dur_sec - 0.02,
-              );
-            const playheadClip = clipAt(playheadSec);
-            const selectionClip = selForTrack ? clipAt(selForTrack.startSec) : undefined;
-            const splitPoint = playheadClip
-              ? playheadSec
-              : selectionClip && selForTrack
-                ? selForTrack.startSec
-                : null;
             return (
               <div
                 key={track.id}
@@ -422,67 +480,19 @@ export function Playlist({
                   >
                     {track.enabled ? "ON" : "OFF"}
                   </button>
-                  <div className="flex gap-0.5">
+                  {tracks.length > 1 && (
                     <button
                       className="daw-btn px-1 py-0 text-[10px]"
-                      disabled={!hasSel || !selForTrack}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (selForTrack) {
-                          onDeleteRange(track.id, selForTrack.startSec, selForTrack.endSec);
-                          onSelectionChange(null);
-                        }
+                        onRemoveTrack(track.id);
                       }}
-                      title="Cut: taie intervalul selectat din clip"
-                      aria-label={`Cut selecție ${track.name}`}
+                      title="Șterge pista"
+                      aria-label={`Șterge pista ${track.name}`}
                     >
-                      <Scissors size={10} />
+                      <X size={10} />
                     </button>
-                    <button
-                      className="daw-btn px-1 py-0 text-[10px]"
-                      disabled={splitPoint === null}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (splitPoint === null) return;
-                        const clip = clipAt(splitPoint);
-                        if (clip) onSplitClip(track.id, clip.id, splitPoint);
-                      }}
-                      title="Split: împarte clipul la playhead (sau la începutul selecției)"
-                      aria-label={`Split ${track.name}`}
-                    >
-                      <SplitSquareHorizontal size={10} />
-                    </button>
-                    <button
-                      className="daw-btn px-1 py-0 text-[10px]"
-                      disabled={track.clips.length === 0 && !hasSel}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (hasSel && selForTrack) {
-                          onDeleteRange(track.id, selForTrack.startSec, selForTrack.endSec);
-                          onSelectionChange(null);
-                        } else {
-                          onClearClip(track.id);
-                        }
-                      }}
-                      title="Delete: șterge selecția sau clipul de pe pistă"
-                      aria-label={`Delete ${track.name}`}
-                    >
-                      <Trash2 size={10} />
-                    </button>
-                    {tracks.length > 1 && (
-                      <button
-                        className="daw-btn px-1 py-0 text-[10px]"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveTrack(track.id);
-                        }}
-                        title="Șterge pista"
-                        aria-label={`Șterge pista ${track.name}`}
-                      >
-                        <X size={10} />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
             );
