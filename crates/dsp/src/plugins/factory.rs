@@ -5,10 +5,12 @@
 //! integration can be developed and tested independently.
 
 use shared::plugins::{
-    clamp_params, default_params, descriptor, PLUGIN_KIND_PURESTDRIVE, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_VARIMU,
+    clamp_params, default_params, descriptor, PLUGIN_KIND_BAXANDALL, PLUGIN_KIND_BUTTERCOMP2,
+    PLUGIN_KIND_DEBESS, PLUGIN_KIND_PITCH_CORRECT, PLUGIN_KIND_PRESSURE5, PLUGIN_KIND_PURESTDRIVE,
+    PLUGIN_KIND_VARIMU,
 };
 
-use super::dynamics::{ButterComp2Plugin, Pressure5Plugin, VariMuPlugin};
+use super::dynamics::{ButterComp2Plugin, DeBessPlugin, Pressure5Plugin, VariMuPlugin};
 use super::tonal::BaxandallPlugin;
 
 use super::pitch::PitchCorrectPlugin;
@@ -76,6 +78,7 @@ pub fn create_plugin(kind: u16, params: &[f32]) -> Result<Box<dyn DspPlugin>, St
         PLUGIN_KIND_BAXANDALL => Box::new(BaxandallPlugin::new(48_000.0)),
         PLUGIN_KIND_BUTTERCOMP2 => Box::new(ButterComp2Plugin::new(48_000.0)),
         PLUGIN_KIND_PURESTDRIVE => Box::new(PurestDrivePlugin::new()),
+        PLUGIN_KIND_DEBESS => Box::new(DeBessPlugin::new()),
         _ => Box::new(PlaceholderPlugin::new(clamped.clone())),
     };
     plugin.set_params(&clamped);

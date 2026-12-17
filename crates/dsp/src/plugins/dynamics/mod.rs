@@ -7,3 +7,6 @@ mod varimu;
 pub use buttercomp2::ButterComp2Plugin;
 pub use pressure5::Pressure5Plugin;
 pub use varimu::VariMuPlugin;
+
+mod debess;
+pub(crate) use debess::DeBessPlugin;

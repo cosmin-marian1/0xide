@@ -2,8 +2,8 @@
 
 ## Airwindows
 
-The PurestDrive DSP includes code adapted from the Airwindows LinuxVST implementation.
-PurestDrive source copyright (c) 2016 airwindows / Chris Johnson.
+The PurestDrive and DeBess DSP include code adapted from the Airwindows LinuxVST implementation.
+PurestDrive and DeBess source copyright (c) 2016 airwindows / Chris Johnson.
 
 The Airwindows project license follows.
 

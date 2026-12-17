@@ -6,7 +6,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shared::plugins::{params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_PURESTDRIVE};
+use shared::plugins::{
+    params_in_range, MAX_PLUGIN_INSTANCES, PLUGIN_KIND_DEBESS, PLUGIN_KIND_PURESTDRIVE,
+};
 
 use super::*;
 
@@ -292,6 +294,9 @@ fn read_project(path: &Path) -> Result<Project> {
             if plugin.kind == PLUGIN_KIND_PURESTDRIVE && plugin.params.len() == 5 {
                 // Older preview builds saved four controls from the passthrough placeholder.
                 plugin.params.truncate(1);
+            } else if plugin.kind == PLUGIN_KIND_DEBESS && plugin.params.len() == 6 {
+                // The preview exposed generic de-esser controls on a passthrough.
+                plugin.params = shared::plugins::default_params(PLUGIN_KIND_DEBESS).unwrap();
             }
         }
         let mut plugin_ids = HashSet::new();
@@ -391,7 +396,10 @@ mod tests {
             engine.send_command(EngineCommand::SetTempo(100.0))?;
             engine.save_project(&path)?;
             engine.load_project(&path)?;
-            assert_eq!(engine.project_snapshot().tracks[0].plugins, vec![plugin.clone()]);
+            assert_eq!(
+                engine.project_snapshot().tracks[0].plugins,
+                std::slice::from_ref(&plugin)
+            );
             engine.project.tracks[0].as_mut().unwrap().plugins[0].params =
                 vec![0.0, 50.0, 0.0, 100.0, 0.0];
             let preview = directory.join("preview.0x");
